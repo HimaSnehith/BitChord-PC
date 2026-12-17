@@ -9,7 +9,6 @@ import {
   mapArtist,
   mapBrowse,
   mapCategories,
-  mapHome,
   mapPlaylist,
   mapPlaylistTracks,
   mapSearch,
@@ -54,16 +53,52 @@ async function orEnd<T>(nextPage: () => Promise<Paged<T>>, empty: T): Promise<Pa
   }
 }
 
-function homePage(feed: YTMusic.HomeFeed): Paged<Shelf[]> {
+/**
+ * YouTube's signed-in home feed now carries shelf types YouTube.js doesn't
+ * know (MusicGridCarouselShelfView), and its HomeFeed parser throws when it
+ * meets one. Read the same /browse response without that strict type check:
+ * the parsed sections stay as they are and mapShelf handles unknown shelves
+ * generically.
+ */
+interface HomePageRaw {
+  sections: unknown[];
+  continuation: string | null;
+}
+
+async function fetchHomePage(continuation: string | null): Promise<HomePageRaw> {
+  const yt = await getMusicClient();
+  interface HomeSectionList {
+    contents?: readonly unknown[];
+    continuation?: string | null;
+  }
+  interface HomeResponse {
+    contents?: { item?: () => { tabs?: { selected?: boolean; content?: HomeSectionList | null }[] } };
+    continuation_contents?: HomeSectionList;
+  }
+  const response = (await yt.actions.execute('/browse', {
+    ...(continuation ? { continuation } : { browseId: 'FEmusic_home' }),
+    client: 'YTMUSIC',
+    parse: true,
+  })) as unknown as HomeResponse;
+  if (continuation) {
+    const contents = response.continuation_contents;
+    return { sections: [...(contents?.contents ?? [])], continuation: contents?.continuation ?? null };
+  }
+  const root = response.contents?.item?.();
+  const content = root?.tabs?.find((tab) => tab.selected)?.content;
+  return { sections: [...(content?.contents ?? [])], continuation: content?.continuation ?? null };
+}
+
+function homePage(page: HomePageRaw): Paged<Shelf[]> {
+  const token = page.continuation;
   return {
-    data: mapHome(feed),
-    next: feed.has_continuation ? () => orEnd(async () => homePage(await feed.getContinuation()), []) : null,
+    data: mapShelves(page.sections),
+    next: token ? () => orEnd(async () => homePage(await fetchHomePage(token)), []) : null,
   };
 }
 
 export async function fetchHome(): Promise<Paged<Shelf[]>> {
-  const yt = await getMusicClient();
-  return homePage(await yt.music.getHomeFeed());
+  return homePage(await fetchHomePage(null));
 }
 
 /** The New page: YouTube Music's Explore, minus its podcast and mood carousels (mappers drop those). */

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { YTMusic } from 'youtubei.js';
+import { Parser, YTMusic } from 'youtubei.js';
 import { firstBrowseArtwork, mapAlbum, mapArtist, mapCategories, mapHome, mapPlaylist, mapSearch, mapShelves, mapSuggestions } from './mappers';
 import type { BrowsePage } from './types';
 
@@ -29,6 +29,51 @@ describe('home', () => {
     }
     // This capture (signed out) holds playlist and album carousels only.
     expect(shelves.every((s) => s.layout === 'square' || s.layout === 'video')).toBe(true);
+  });
+
+  it('maps unknown signed-in shelf views such as MusicGridCarouselShelfView', () => {
+    const home = fixture('browse-home');
+    const sections = home.contents.singleColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.sectionListRenderer.contents;
+    const item = structuredClone(sections[0].musicCarouselShelfRenderer.contents[0]);
+    const raw = {
+      contents: {
+        singleColumnBrowseResultsRenderer: {
+          tabs: [
+            {
+              tabRenderer: {
+                selected: true,
+                content: {
+                  sectionListRenderer: {
+                    contents: [
+                      {
+                        musicGridCarouselShelfViewModel: {
+                          header: {
+                            musicCarouselShelfBasicHeaderRenderer: {
+                              title: { runs: [{ text: 'Made for you' }] },
+                              strapline: { runs: [{ text: 'Picked for you' }] },
+                            },
+                          },
+                          contents: [item],
+                        },
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          ],
+        },
+      },
+    };
+    const parsed = Parser.parseResponse(raw) as unknown as {
+      contents: { item: () => { tabs: { content: { contents: unknown[] } }[] } };
+    };
+    const shelves = mapShelves(parsed.contents.item().tabs[0]!.content.contents);
+    expect(shelves).toHaveLength(1);
+    expect(shelves[0]!.title).toBe('Made for you');
+    expect(shelves[0]!.strapline).toBe('Picked for you');
+    expect(shelves[0]!.items[0]!.title).not.toBe('');
+    expect(shelves[0]!.items[0]!.thumbnail).toMatch(/^https:/);
   });
 });
 

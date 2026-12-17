@@ -252,6 +252,129 @@ function layoutFor(items: MusicItem[], fromList: boolean): ShelfLayout {
   return 'square';
 }
 
+/**
+ * Text out of a parsed YouTube.js value, including the dynamically generated
+ * nodes YouTube.js makes for renderers it doesn't know (view models): those
+ * carry Text instances and plain `text`/`runs` objects in the same places.
+ */
+function anyText(value: unknown): string {
+  if (typeof value === 'string') return value.trim();
+  if (!value || typeof value !== 'object') return '';
+  const o = value as Record<string, unknown>;
+  if (typeof o.text === 'string') return o.text.trim();
+  if (Array.isArray(o.runs)) {
+    return o.runs
+      .map((run) => (run && typeof run === 'object' ? String((run as { text?: unknown }).text ?? '') : ''))
+      .join('')
+      .trim();
+  }
+  if (typeof o.simpleText === 'string') return o.simpleText.trim();
+  if (typeof o.content === 'string') return o.content.trim();
+  if (typeof o.toString === 'function' && o.toString !== Object.prototype.toString) {
+    const rendered = o.toString();
+    if (rendered && rendered !== '[object Object]') return rendered.trim();
+  }
+  return '';
+}
+
+const SHELF_ITEM_TYPES = new Set(['MusicTwoRowItem', 'MusicResponsiveListItem', 'MusicMultiRowListItem', 'MusicNavigationButton']);
+
+/** Maps the known items nested anywhere inside a shelf shape, whatever it is called. */
+function shelfItems(node: unknown): { items: MusicItem[]; fromList: boolean } {
+  const items: MusicItem[] = [];
+  const seen = new WeakSet<object>();
+  const ids = new Set<string>();
+  let firstItemType: unknown = null;
+  const walk = (value: unknown, depth: number) => {
+    if (!value || typeof value !== 'object' || depth > 10 || seen.has(value)) return;
+    seen.add(value);
+    if (Array.isArray(value)) {
+      for (const entry of value) walk(entry, depth + 1);
+      return;
+    }
+    const type = (value as { type?: unknown }).type;
+    if (type === 'MusicTwoRowItem' || type === 'MusicResponsiveListItem') {
+      const item = mapItem(value);
+      if (item && !ids.has(`${item.kind}:${item.id}`)) {
+        ids.add(`${item.kind}:${item.id}`);
+        if (!items.length) firstItemType = type;
+        items.push(item);
+      }
+      return;
+    }
+    for (const entry of Object.values(value as Record<string, unknown>)) walk(entry, depth + 1);
+  };
+  walk(node, 0);
+  return { items, fromList: firstItemType === 'MusicResponsiveListItem' };
+}
+
+/** The first non-empty text stored under one of [keys] inside [root], skipping item nodes. */
+function shelfText(root: unknown, keys: readonly string[]): string {
+  const seen = new WeakSet<object>();
+  let found = '';
+  const walk = (value: unknown, depth: number) => {
+    if (found || !value || typeof value !== 'object' || depth > 8 || seen.has(value)) return;
+    seen.add(value);
+    if (Array.isArray(value)) {
+      for (const entry of value) walk(entry, depth + 1);
+      return;
+    }
+    const o = value as Record<string, unknown>;
+    if (typeof o.type === 'string' && SHELF_ITEM_TYPES.has(o.type)) return;
+    for (const key of keys) {
+      if (!(key in o)) continue;
+      const candidate = anyText(o[key]);
+      if (candidate) {
+        found = candidate;
+        return;
+      }
+    }
+    for (const [key, entry] of Object.entries(o)) {
+      if (keys.includes(key) || key === 'contents' || key === 'items') continue;
+      walk(entry, depth + 1);
+      if (found) return;
+    }
+  };
+  walk(root, 0);
+  return found;
+}
+
+/** The "See all" browse link in a shelf's header, for shelf shapes we don't know by name. */
+function shelfSeeAll(root: unknown): BrowseLink | null {
+  const seen = new WeakSet<object>();
+  let found: BrowseLink | null = null;
+  const walk = (value: unknown, depth: number) => {
+    if (found || !value || typeof value !== 'object' || depth > 8 || seen.has(value)) return;
+    seen.add(value);
+    if (Array.isArray(value)) {
+      for (const entry of value) walk(entry, depth + 1);
+      return;
+    }
+    const o = value as Record<string, unknown>;
+    if (typeof o.type === 'string' && SHELF_ITEM_TYPES.has(o.type)) return;
+    const link = linkOf(o.endpoint);
+    if (link) {
+      found = link;
+      return;
+    }
+    for (const [key, entry] of Object.entries(o)) {
+      if (key === 'endpoint' || key === 'contents' || key === 'items') continue;
+      walk(entry, depth + 1);
+      if (found) return;
+    }
+  };
+  walk(root, 0);
+  return found;
+}
+
+function shelfHeader(node: Record<string, unknown>): unknown {
+  if (node.header && typeof node.header === 'object') return node.header;
+  for (const [key, value] of Object.entries(node)) {
+    if (/header/i.test(key) && value && typeof value === 'object') return value;
+  }
+  return node;
+}
+
 export function mapShelf(node: unknown): Shelf | null {
   const n = node as AnyNode;
   if (n?.type === 'MusicCarouselShelf') {
@@ -279,7 +402,22 @@ export function mapShelf(node: unknown): Shelf | null {
       seeAll: linkOf(shelf.endpoint) ?? linkOf(shelf.bottom_button?.endpoint),
     };
   }
-  return null;
+  // Unknown shelf renderers/view models (MusicGridCarouselShelfView, ...):
+  // keep the shelf as long as it holds the usual items, and read its header
+  // generically instead of failing the whole feed.
+  if (!n || typeof n !== 'object' || typeof n.type !== 'string') return null;
+  const { items, fromList } = shelfItems(n);
+  if (!items.length) return null;
+  const header = shelfHeader(n as Record<string, unknown>);
+  const title = shelfText(header, ['title', 'header_title']) || shelfText(n, ['title']);
+  if (!title) return null;
+  return {
+    title,
+    strapline: shelfText(header, ['strapline', 'strapline_text', 'subtitle']) || null,
+    layout: layoutFor(items, fromList),
+    items,
+    seeAll: shelfSeeAll(header),
+  };
 }
 
 export function mapShelves(sections: readonly unknown[] | undefined): Shelf[] {
