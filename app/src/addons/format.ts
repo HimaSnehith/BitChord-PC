@@ -10,6 +10,7 @@ export interface StreamFormat {
   kbps: number | null;
   sampleRateHz: number | null;
   bitDepth: number | null;
+  channels?: number | null;
 }
 
 const LOSSLESS_CODECS = new Set(['flac', 'alac', 'wav', 'aiff', 'ape', 'wv', 'dsf', 'dff']);
@@ -66,7 +67,7 @@ export function formatOf(stream: AddonStream, url: string): StreamFormat {
         : extension && AUDIO_CODECS.has(extension)
           ? extension
           : null);
-  return { codec, kbps: stream.kbps, sampleRateHz: stream.sampleRateHz, bitDepth: stream.bits };
+  return { codec, kbps: stream.kbps, sampleRateHz: stream.sampleRateHz, bitDepth: stream.bits, channels: stream.channels ?? null };
 }
 
 /** Whether [candidate] is the better rendition: immersive, then lossless, then depth and rate, then bitrate. */

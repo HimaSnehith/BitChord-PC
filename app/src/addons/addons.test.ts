@@ -7,7 +7,7 @@ import { endpoint, manifestUrl, normalizeBase, redact } from './client';
 import { formatOf, isBetter, isLossless, qualityTier, summary, unplayable } from './format';
 import { mimeTypeFor } from './media';
 import { asFlag, parseManifest, parseSearch, parseStream, qualityOptions } from './models';
-import { mergeMonochromeSearchTracks, parseHifiStream, parseInstancesDocument } from './monochrome';
+import { mergeMonochromeSearchTracks, parseFlacStreamInfo, parseHifiStream, parseInstancesDocument } from './monochrome';
 import {
   isMonochromeInstancesUrl,
   isMonochromeStUrl,
@@ -210,5 +210,28 @@ describe('Monochrome URL helpers and parsers', () => {
     expect(stream.url).toBe('https://cdn.example/track.flac');
     expect(stream.statedCodec).toBe('flac');
     expect(stream.bits).toBe(16);
+  });
+
+  it('extracts sample rate, bit depth, channels, and average bitrate from FLAC STREAMINFO header', () => {
+    const buf = new Uint8Array(42);
+    buf.set([0x66, 0x4c, 0x61, 0x43, 0x00, 0x00, 0x00, 0x22], 0);
+    // 96000 Hz (0x17700), 2 ch ((1 << 1) = 0x02), 24-bit ((23 & 0x10) >> 4 = 1 -> byte20 low bit 1, high nibble 0x70)
+    buf[18] = 0x17;
+    buf[19] = 0x70;
+    buf[20] = 0x03; // low nibble 0 + ch=2 ((1<<1)=2) + bit24 msb (1)
+    buf[21] = 0x70; // 23 & 0x0F = 7 in high nibble; 0 in low 4 bits of totalSamples
+    // totalSamples = 200 * 96000 = 19,200,000 = 0x0124F800
+    buf[22] = 0x01;
+    buf[23] = 0x24;
+    buf[24] = 0xf8;
+    buf[25] = 0x00;
+
+    const info = parseFlacStreamInfo(buf, 70_000_000);
+    expect(info).not.toBeNull();
+    expect(info!.sampleRateHz).toBe(96_000);
+    expect(info!.channels).toBe(2);
+    expect(info!.bitDepth).toBe(24);
+    expect(info!.totalSamples).toBe(19_200_000);
+    expect(info!.kbps).toBe(2800);
   });
 });

@@ -290,6 +290,56 @@ function parseHifiSearch(root: unknown): AddonTrack[] {
   return out;
 }
 
+export interface FlacStreamInfo {
+  sampleRateHz: number;
+  channels: number;
+  bitDepth: number;
+  totalSamples: number;
+  kbps: number | null;
+}
+
+/** Parses sample rate, channel count, bit depth, and optional average bitrate from a FLAC `fLaC` + `STREAMINFO` header. */
+export function parseFlacStreamInfo(head: Uint8Array, totalBytes: number | null = null): FlacStreamInfo | null {
+  if (head.length < 42) return null;
+  if (head[0] !== 0x66 || head[1] !== 0x4c || head[2] !== 0x61 || head[3] !== 0x43) return null;
+  if ((head[4]! & 0x7f) !== 0) return null; // First metadata block must be STREAMINFO (type 0).
+
+  const sampleRateHz = ((head[18]! << 12) | (head[19]! << 4) | (head[20]! >> 4)) >>> 0;
+  const channels = ((head[20]! >> 1) & 0x07) + 1;
+  const bitDepth = (((head[20]! & 0x01) << 4) | (head[21]! >> 4)) + 1;
+  const highSamples = head[21]! & 0x0f;
+  const lowSamples = (((head[22]! << 24) >>> 0) + (head[23]! << 16) + (head[24]! << 8) + head[25]!) >>> 0;
+  const totalSamples = highSamples * 4_294_967_296 + lowSamples;
+
+  if (sampleRateHz <= 0 || bitDepth <= 0 || channels <= 0) return null;
+  const durationSec = totalSamples > 0 ? totalSamples / sampleRateHz : 0;
+  const kbps =
+    totalBytes != null && totalBytes > 0 && durationSec > 0
+      ? Math.round((totalBytes * 8) / durationSec / 1000)
+      : null;
+
+  return { sampleRateHz, channels, bitDepth, totalSamples, kbps };
+}
+
+function parseTotalBytesFromHeaders(status: number, headers: Record<string, string>): number | null {
+  const cr = header(headers, 'content-range');
+  if (cr) {
+    const m = /\/(\d+)\s*$/.exec(cr);
+    if (m?.[1]) {
+      const total = Number(m[1]);
+      if (Number.isFinite(total) && total > 0) return total;
+    }
+  }
+  if (status === 200) {
+    const cl = header(headers, 'content-length');
+    if (cl) {
+      const total = Number(cl);
+      if (Number.isFinite(total) && total > 0) return total;
+    }
+  }
+  return null;
+}
+
 function buildDirectAddonStream(
   url: string,
   contentType: string,
@@ -297,20 +347,21 @@ function buildDirectAddonStream(
   xBitrate: string | null,
   head: Uint8Array,
   requestedQ: string,
+  totalBytes: number | null = null,
 ): AddonStream {
+  const flacInfo = parseFlacStreamInfo(head, totalBytes);
   const lossless =
     xLossless?.toLowerCase() === 'true'
       ? true
       : xLossless?.toLowerCase() === 'false'
         ? false
-        : contentType.includes('flac') ||
-            (head.length >= 4 && head[0] === 0x66 && head[1] === 0x4c && head[2] === 0x61 && head[3] === 0x43)
+        : flacInfo != null || contentType.includes('flac')
           ? true
           : requestedQ === 'lossless';
 
-  const bitrate = xBitrate && Number.isFinite(Number(xBitrate)) && Number(xBitrate) > 0 ? Math.round(Number(xBitrate)) : null;
+  const headerBitrate = xBitrate && Number.isFinite(Number(xBitrate)) && Number(xBitrate) > 0 ? Math.round(Number(xBitrate)) : null;
   let codec: string | null = null;
-  if (contentType.includes('flac') || (head.length >= 4 && head[0] === 0x66 && head[1] === 0x4c)) codec = 'flac';
+  if (flacInfo || contentType.includes('flac')) codec = 'flac';
   else if (contentType.includes('mpeg') || (head.length >= 3 && head[0] === 0x49 && head[1] === 0x44)) codec = 'mp3';
   else if (contentType.includes('mp4') || contentType.includes('aac')) codec = 'aac';
   else if (contentType.includes('ogg')) codec = 'opus';
@@ -322,18 +373,22 @@ function buildDirectAddonStream(
       ? 'audio/flac'
       : null;
 
+  const isHiRes = flacInfo ? flacInfo.bitDepth > 16 || flacInfo.sampleRateHz > 48_000 : false;
+  const qualityLabel = !lossless ? QUALITY_HIGH : isHiRes ? QUALITY_HI_RES : QUALITY_LOSSLESS;
+
   return {
     url,
-    format: lossless ? QUALITY_LOSSLESS : QUALITY_HIGH,
-    qualityText: lossless ? QUALITY_LOSSLESS : QUALITY_HIGH,
+    format: qualityLabel,
+    qualityText: qualityLabel,
     statedCodec: codec,
     statedContainer: codec,
     mimeType,
     transport: null,
     isEncrypted: false,
-    sampleRateHz: null,
-    bits: null,
-    kbps: lossless ? null : bitrate,
+    sampleRateHz: flacInfo?.sampleRateHz ?? null,
+    bits: flacInfo?.bitDepth ?? null,
+    kbps: flacInfo?.kbps ?? headerBitrate,
+    channels: flacInfo?.channels ?? null,
     isDolbyAtmos: false,
     error: null,
   };
@@ -698,6 +753,7 @@ export class MonochromeClient implements AddonSourceClient {
         header(res.headers, 'x-bitrate'),
         head,
         q,
+        parseTotalBytesFromHeaders(res.status, res.headers),
       );
     }
 

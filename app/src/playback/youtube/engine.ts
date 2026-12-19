@@ -1065,7 +1065,7 @@ export class YouTubeEngine {
         itag: null,
         bitrateKbps: format.kbps ?? (variant ? Math.round((variant.audioBandwidth ?? variant.bandwidth) / 1000) || null : null),
         sampleRateHz: format.sampleRateHz ?? variant?.audioSamplingRate ?? null,
-        channels: variant?.channelsCount ?? null,
+        channels: format.channels ?? variant?.channelsCount ?? null,
         bitDepth: format.bitDepth,
         mode: 'addon',
       },

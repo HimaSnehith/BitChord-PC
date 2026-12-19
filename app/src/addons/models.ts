@@ -167,6 +167,7 @@ export interface AddonStream {
   sampleRateHz: number | null;
   bits: number | null;
   kbps: number | null;
+  channels?: number | null;
   isDolbyAtmos: boolean;
   /** Why there's no URL, when the addon said (`{"error": "…ARL required…"}`). */
   error: string | null;
