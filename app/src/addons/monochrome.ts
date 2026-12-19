@@ -26,6 +26,11 @@ const SEARCH_LIMIT = 40;
 const SEARCH_MERGE_GRACE_MS = 1200;
 const PROBE_BYTES = 512;
 const CALL_TIMEOUT_MS = 50_000;
+const COOLDOWN_THRESHOLD = 3;
+const COOLDOWN_MS = 60_000;
+const MAX_TRANSIENT_RETRIES = 2;
+const RETRY_BASE_MS = 500;
+const RETRY_CAP_MS = 4000;
 
 const QUALITY_HI_RES = 'HI_RES_LOSSLESS';
 const QUALITY_LOSSLESS = 'LOSSLESS';
@@ -34,6 +39,15 @@ const QUALITY_LOW = 'LOW';
 
 const HI_RES_HINT = /hi[-_ ]?res|24[-_ ]?bit/i;
 const ATMOS_HINT = /atmos|dolby|eac3[_-]?joc|ec-?3/i;
+
+class ListenUnavailable extends AddonUnavailable {
+  constructor(
+    message: string,
+    readonly source: string | null = null,
+  ) {
+    super(message);
+  }
+}
 
 const keyOf = (...parts: string[]) => parts.map((p) => `${p.length}:${p}`).join('|');
 
@@ -137,7 +151,7 @@ function parseV2SearchTracks(root: unknown): AddonTrack[] {
     const item = el as Record<string, unknown>;
     if (item.playable === false) continue;
 
-    const rawId = item.trackId ?? item.id;
+    const rawId = item.trackId ?? item.id ?? item.recordingId;
     const id = rawId != null ? String(rawId).trim() : '';
     const title = typeof item.title === 'string' ? item.title.trim() : '';
     if (!id || !title || seen.has(id)) continue;
@@ -181,6 +195,7 @@ function parseV2SearchTracks(root: unknown): AddonTrack[] {
       isHiRes: false,
       isDolbyAtmos: false,
       streamURL: null,
+      explicit: typeof item.explicit === 'boolean' ? item.explicit : null,
     });
   }
   return out;
@@ -556,6 +571,9 @@ export class MonochromeClient implements AddonSourceClient {
   private readonly searches = new SharedCalls<AddonTrack[]>(SEARCH_TTL_MS);
   private readonly streams = new SharedCalls<AddonStream>(STREAM_TTL_MS);
   private lastWorkingInstance: string | null = null;
+  private quietUntilMs = 0;
+  private cooldownUntilMs = 0;
+  private consecutiveFailures = 0;
 
   constructor(
     rawBaseUrl: string,
@@ -564,6 +582,23 @@ export class MonochromeClient implements AddonSourceClient {
     this.baseUrl = normalizeBase(rawBaseUrl);
     this.isStMode = isMonochromeStUrl(this.baseUrl);
     this.isInstancesDoc = !this.isStMode && isMonochromeInstancesUrl(rawBaseUrl);
+  }
+
+  private isCoolingDown(): boolean {
+    return this.isStMode && this.cooldownUntilMs > Date.now();
+  }
+
+  private resetFailures(): void {
+    this.consecutiveFailures = 0;
+    this.cooldownUntilMs = 0;
+  }
+
+  private recordFailure(err: unknown): void {
+    if (!this.isStMode) return;
+    if (err instanceof AddonRejected || err instanceof AddonNotFound) return;
+    if (++this.consecutiveFailures >= COOLDOWN_THRESHOLD) {
+      this.cooldownUntilMs = Date.now() + COOLDOWN_MS;
+    }
   }
 
   private activeStEndpoint(): string {
@@ -599,9 +634,10 @@ export class MonochromeClient implements AddonSourceClient {
   }
 
   async probeSearch(): Promise<number> {
+    this.resetFailures();
     if (this.isStMode) {
       const payload = await this.withStFailover(async (base) => {
-        const res = await this.fetchRaw(tracksUrl(base, ['default', 'search', 'tracks'], { q: PROBE_QUERY, limit: '1' }));
+        const res = await this.fetchRawWithRetry(tracksUrl(base, ['default', 'search', 'tracks'], { q: PROBE_QUERY, limit: '1' }));
         if (res.status === 401) return { tracks: [] };
         if (res.status >= 400) throw new AddonUnavailable(`HTTP ${res.status}`);
         return JSON.parse(res.body) as unknown;
@@ -620,10 +656,18 @@ export class MonochromeClient implements AddonSourceClient {
   async search(query: string): Promise<AddonTrack[]> {
     const q = query.trim();
     if (!q) return [];
+    if (this.isCoolingDown()) throw new AddonUnavailable('Monochrome is cooling down after a failure');
     return this.searches.get(keyOf(q), async () => {
       trackLog.d(`monochrome search (${redact(this.activeStEndpoint())}) q="${q}"`);
       if (this.isStMode) {
-        return this.withStFailover((base) => this.searchV2(base, q));
+        try {
+          const tracks = await this.withStFailover((base) => this.searchV2(base, q));
+          this.resetFailures();
+          return tracks;
+        } catch (err) {
+          this.recordFailure(err);
+          throw err;
+        }
       }
       const instances = await this.resolveInstances();
       const { result } = await this.callAcrossInstances(instances, async (instance) =>
@@ -636,11 +680,19 @@ export class MonochromeClient implements AddonSourceClient {
   async stream(trackId: string): Promise<AddonStream> {
     const cleanId = trackId.trim();
     if (!cleanId) throw new AddonRejected('Missing track id');
+    if (this.isCoolingDown()) throw new AddonUnavailable('Monochrome is cooling down after a failure');
     const quality = this.pickedQuality || (this.isStMode ? QUALITY_LOSSLESS : QUALITY_HI_RES);
     const sessionTag = this.isStMode ? String(useMonochromeSession.getState().state.expiresAt ?? '') : '';
     return this.streams.get(keyOf(cleanId, quality, sessionTag), async () => {
       if (this.isStMode) {
-        return this.withStFailover((base) => this.streamV2(base, cleanId, quality));
+        try {
+          const stream = await this.withStFailover((base) => this.streamV2(base, cleanId, quality));
+          this.resetFailures();
+          return stream;
+        } catch (err) {
+          this.recordFailure(err);
+          throw err;
+        }
       }
       const instances = await this.resolveInstances();
       const { result } = await this.callAcrossInstances(instances, async (instance) =>
@@ -660,6 +712,8 @@ export class MonochromeClient implements AddonSourceClient {
     this.searches.clear();
     this.streams.clear();
     this.lastWorkingInstance = null;
+    this.quietUntilMs = 0;
+    this.resetFailures();
   }
 
   private async searchV2(base: string, q: string): Promise<AddonTrack[]> {
@@ -709,24 +763,35 @@ export class MonochromeClient implements AddonSourceClient {
           ? 'high'
           : 'lossless';
 
-    const listenUrl = tracksUrl(base, ['listen', trackId], { q });
     const playUrl = tracksUrl(base, ['play', trackId], { q });
 
-    try {
-      return await this.probeV2AudioOrJson(listenUrl, base, q);
-    } catch (firstError) {
-      if (firstError instanceof AddonRejected) throw firstError;
+    let firstError: unknown;
+    let failedSource: string | null = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const params: Record<string, string> = { q };
+      if (attempt > 0) params.n = String(attempt);
+      if (failedSource) params.failed = failedSource;
+      const listenUrl = tracksUrl(base, ['listen', trackId], params);
       try {
-        return await this.probeV2AudioOrJson(playUrl, base, q);
-      } catch (secondError) {
-        if (secondError instanceof AddonRejected) throw secondError;
-        throw firstError;
+        return await this.probeV2AudioOrJson(listenUrl, base, q);
+      } catch (err) {
+        if (err instanceof AddonRejected) throw err;
+        firstError ??= err;
+        if (err instanceof AddonNotFound) break;
+        if (err instanceof ListenUnavailable && err.source) failedSource = err.source;
       }
+    }
+
+    try {
+      return await this.probeV2AudioOrJson(playUrl, base, q);
+    } catch (secondError) {
+      if (secondError instanceof AddonRejected) throw secondError;
+      throw firstError ?? secondError;
     }
   }
 
   private async probeV2AudioOrJson(url: string, base: string, q: string): Promise<AddonStream> {
-    const res = await this.fetchRaw(url, {
+    const res = await this.fetchRawWithRetry(url, {
       headers: {
         Range: `bytes=0-${PROBE_BYTES - 1}`,
         Accept: 'audio/*, application/json;q=0.8',
@@ -734,11 +799,14 @@ export class MonochromeClient implements AddonSourceClient {
       responseEncoding: 'base64',
     });
 
+    const sourceHeader = header(res.headers, 'x-source')?.trim() || null;
     if (res.status === 401) {
       throw new AddonRejected('Monochrome verification required — verify Monochrome in Addons');
     }
     if (res.status === 404) throw new AddonNotFound();
-    if (res.status >= 500 || res.status === 429) throw new AddonUnavailable(`HTTP ${res.status}`);
+    if (res.status === 403 || res.status === 429 || res.status >= 500) {
+      throw new ListenUnavailable(`HTTP ${res.status}`, sourceHeader);
+    }
     if (res.status < 200 || res.status >= 300) throw new AddonRejected(`HTTP ${res.status}`);
 
     const ct = header(res.headers, 'content-type') ?? '';
@@ -759,7 +827,7 @@ export class MonochromeClient implements AddonSourceClient {
 
     const text = new TextDecoder('utf-8').decode(head).trim();
     if (!text.startsWith('{')) {
-      throw new AddonUnavailable('Monochrome did not answer with audio or JSON');
+      throw new ListenUnavailable('Monochrome did not answer with audio or JSON', sourceHeader);
     }
     return parseV2PlayJson(base, JSON.parse(text) as Record<string, unknown>, q);
   }
@@ -842,13 +910,45 @@ export class MonochromeClient implements AddonSourceClient {
     }
   }
 
+  private async fetchRawWithRetry(
+    url: string,
+    opts: { headers?: Record<string, string>; responseEncoding?: 'text' | 'base64' } = {},
+  ): Promise<RawResponse> {
+    let lastError: unknown;
+    for (let attempt = 0; attempt <= MAX_TRANSIENT_RETRIES; attempt++) {
+      const waitMs = this.quietUntilMs - Date.now();
+      if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
+      try {
+        const res = await this.fetchRaw(url, opts);
+        if (res.status === 429 && attempt < MAX_TRANSIENT_RETRIES) {
+          const retryAfter = Number(header(res.headers, 'retry-after'));
+          const delayMs =
+            Number.isFinite(retryAfter) && retryAfter > 0
+              ? Math.min(Math.round(retryAfter * 1000), RETRY_CAP_MS)
+              : Math.min(RETRY_BASE_MS * 2 ** attempt, RETRY_CAP_MS);
+          this.quietUntilMs = Math.max(this.quietUntilMs, Date.now() + delayMs);
+          await new Promise((r) => setTimeout(r, delayMs));
+          continue;
+        }
+        return res;
+      } catch (err) {
+        if (err instanceof AddonRejected || err instanceof AddonNotFound || attempt >= MAX_TRANSIENT_RETRIES) {
+          throw err;
+        }
+        lastError = err;
+        await new Promise((r) => setTimeout(r, Math.min(RETRY_BASE_MS * 2 ** attempt, RETRY_CAP_MS)));
+      }
+    }
+    throw lastError instanceof Error ? lastError : new AddonUnavailable('Monochrome request failed');
+  }
+
   private async fetchJson(url: string): Promise<unknown> {
-    const res = await this.fetchRaw(url);
+    const res = await this.fetchRawWithRetry(url);
     if (res.status === 401) {
       throw new AddonRejected('Monochrome verification required — verify Monochrome in Addons');
     }
     if (res.status === 404) throw new AddonNotFound();
-    if (res.status >= 500 || res.status === 429) throw new AddonUnavailable(`HTTP ${res.status}`);
+    if (res.status === 403 || res.status >= 500 || res.status === 429) throw new AddonUnavailable(`HTTP ${res.status}`);
     if (res.status < 200 || res.status >= 300) throw new AddonRejected(`HTTP ${res.status}`);
     if (!res.body.trim()) throw new AddonUnavailable('Empty response');
     try {

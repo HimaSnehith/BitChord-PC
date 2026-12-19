@@ -121,6 +121,7 @@ export interface AddonTrack {
   streamURL: string | null;
   isDolbyAtmos: boolean;
   isHiRes: boolean;
+  explicit?: boolean | null;
 }
 
 /** How a row spells the hi-res tier: Tidal's `HI_RES_LOSSLESS`, `hires-96`, `24-bit`. */

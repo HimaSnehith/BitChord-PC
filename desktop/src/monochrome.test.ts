@@ -30,6 +30,7 @@ const {
   isMonochromeProtectedHost,
   notifyMonochromeUnauthorized,
   prepareMonochromeRequest,
+  refreshMonochromeEndpoints,
   resetMonochromeForTest,
 } = await import('./monochrome');
 
@@ -136,5 +137,49 @@ describe('desktop monochrome session & host guard', () => {
     expect(isAllowedSubframeUrl('https://challenges.cloudflare.com/turnstile/v0/api.js')).toBe(true);
     expect(isAllowedSubframeUrl('https://monochrome.st/')).toBe(false);
     expect(isAllowedSubframeUrl('https://monochrome.st/album/123')).toBe(false);
+  });
+
+  it('ignores 401 from secondary failover mirror while active primary token is valid', () => {
+    storedBlob = JSON.stringify({
+      token: 'primary-tok',
+      expiresAt: Date.now() + 60_000,
+      apiEndpoint: 'https://apiv2.monochrome.st',
+    });
+    resetMonochromeForTest();
+    initMonochrome((evt) => broadcastEvents.push(evt));
+
+    notifyMonochromeUnauthorized('https://apiv2n2.monochrome.st/listen/42');
+    expect(getMonochromeSessionState().status).toBe('verified');
+
+    const prep = prepareMonochromeRequest('https://apiv2.monochrome.st/listen/42?s=old-tok', {});
+    expect(new URL(prep.url).searchParams.get('s')).toBe('primary-tok');
+  });
+
+  it('discovers endpoints from GitHub config and keeps canonical API_ROOT as primary when healthy', async () => {
+    netFetchMock.mockImplementation(async (url: string) => {
+      if (url.includes('source-picker.js')) {
+        return { ok: true, status: 200, text: async () => "export const API_ROOT = 'https://apiv2.monochrome.st';" };
+      }
+      if (url.includes('playback-session.js')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            "const CHALLENGE_URL = 'https://monochrome.st/challenge'; const PROTECTED_HOSTS = new Set(['apiv2.monochrome.st', 'apiv2n2.monochrome.st']);",
+        };
+      }
+      if (url.includes('INSTANCES.md')) {
+        return { ok: false, status: 404, text: async () => '' };
+      }
+      if (url.startsWith('https://apiv2.monochrome.st')) {
+        await new Promise((r) => setTimeout(r, 20));
+        return { ok: true, status: 200, body: { cancel: async () => {} } };
+      }
+      return { ok: true, status: 200, body: { cancel: async () => {} } };
+    });
+
+    const refreshed = await refreshMonochromeEndpoints();
+    expect(refreshed.apiEndpoint).toBe('https://apiv2.monochrome.st');
+    expect(refreshed.endpoints).toContain('https://apiv2n2.monochrome.st');
   });
 });

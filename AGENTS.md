@@ -14,4 +14,4 @@ These rules apply across `D:\repos\BitChord-PC` in every session, especially whe
    - **Renderer & Matching (`app/src/addons/monochrome.ts`, `monochromeSession.ts`, `store.ts`, `resolve.ts`, `trackMatcher.ts`, `engine.ts`, `AddonsPage.tsx`, `AppShell.tsx`)**:
      - Keep `requireSharedArtist: false` on upgrades (`findBetter` / `recoverAddon`), multi-query `bestFloor` continuation in `resolve.ts`, `TrackMatcher` (`asideLanguages`, `secondaryArtistQuery`, `- Topic`), `MonochromeSessionSection` in `AddonsPage.tsx`, and `checkMonochromeAtLaunch` in `AppShell.tsx`.
 
-Use the `fork-maintenance` skill (`.agents/skills/fork-maintenance/SKILL.md`) for upstream merge conflict resolution, local Electron run, and portable EXE packaging commands.
+Use the `fork-maintenance` skill (`.agents/skills/fork-maintenance/SKILL.md`) for upstream merge conflict resolution, local Electron run, and portable EXE packaging commands, and the `monochrome-sync` skill (`.agents/skills/monochrome-sync/SKILL.md`) to run `git pull` on `D:\repos\monochrome` before debugging or optimizing Monochrome lookups, endpoints, or sessions.

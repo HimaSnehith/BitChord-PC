@@ -1,13 +1,21 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import manifestFixture from '../../../fixtures/addon/manifest.json';
 import searchFixture from '../../../fixtures/addon/search-let-down.json';
 import streamFixture from '../../../fixtures/addon/stream-let-down.json';
+import { extensionQueryKey } from '@/extension/useExtension';
+import { queryClient } from '@/lib/queryClient';
 import { ranked, sharesArtist, withinSeconds } from '@/data/match/trackMatcher';
 import { endpoint, manifestUrl, normalizeBase, redact } from './client';
 import { formatOf, isBetter, isLossless, qualityTier, summary, unplayable } from './format';
 import { mimeTypeFor } from './media';
 import { asFlag, parseManifest, parseSearch, parseStream, qualityOptions } from './models';
-import { mergeMonochromeSearchTracks, parseFlacStreamInfo, parseHifiStream, parseInstancesDocument } from './monochrome';
+import {
+  MonochromeClient,
+  mergeMonochromeSearchTracks,
+  parseFlacStreamInfo,
+  parseHifiStream,
+  parseInstancesDocument,
+} from './monochrome';
 import {
   isMonochromeInstancesUrl,
   isMonochromeStUrl,
@@ -233,5 +241,84 @@ describe('Monochrome URL helpers and parsers', () => {
     expect(info!.bitDepth).toBe(24);
     expect(info!.totalSamples).toBe(19_200_000);
     expect(info!.kbps).toBe(2800);
+  });
+
+  it('fails over from HTTP 403 on /listen to /play instead of treating 403 as permanent rejection', async () => {
+    const calls: string[] = [];
+    const callMock = vi.fn(async (_method: string, params: { url: string }) => {
+      calls.push(params.url);
+      if (params.url.includes('/listen/')) {
+        return {
+          status: 403,
+          headers: {},
+          body: '',
+          bodyEncoding: 'base64',
+          url: params.url,
+        };
+      }
+      if (params.url.includes('/play/')) {
+        const jsonB64 = btoa(JSON.stringify({ url: 'https://cdn.example/track.flac', format: 'flac', lossless: true }));
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          body: jsonB64,
+          bodyEncoding: 'base64',
+          url: params.url,
+        };
+      }
+      throw new Error(`Unexpected URL ${params.url}`);
+    });
+    queryClient.setQueryData(extensionQueryKey, { bridge: { call: callMock } });
+    try {
+      const client = new MonochromeClient('https://monochrome.st', 'LOSSLESS');
+      const stream = await client.stream('123456');
+      expect(stream.url).toBe('https://cdn.example/track.flac');
+      expect(stream.statedCodec).toBe('flac');
+      expect(calls.some((u) => u.includes('/listen/123456'))).toBe(true);
+      expect(calls.some((u) => u.includes('/listen/123456?q=lossless&n=1'))).toBe(true);
+      expect(calls.some((u) => u.includes('/play/123456'))).toBe(true);
+    } finally {
+      queryClient.setQueryData(extensionQueryKey, null);
+    }
+  });
+
+  it('retries /listen with n=1 and failed=X-Source when the first upstream fails', async () => {
+    const calls: string[] = [];
+    let attempt = 0;
+    const callMock = vi.fn(async (_method: string, params: { url: string }) => {
+      calls.push(params.url);
+      if (params.url.includes('/listen/98765')) {
+        attempt++;
+        if (attempt === 1) {
+          return {
+            status: 503,
+            headers: { 'x-source': 'provider-a' },
+            body: '',
+            bodyEncoding: 'base64',
+            url: params.url,
+          };
+        }
+        return {
+          status: 206,
+          headers: { 'content-type': 'audio/flac', 'x-lossless': 'true' },
+          body: btoa('fLaCmockaudio'),
+          bodyEncoding: 'base64',
+          url: params.url,
+        };
+      }
+      throw new Error(`Unexpected URL ${params.url}`);
+    });
+    queryClient.setQueryData(extensionQueryKey, { bridge: { call: callMock } });
+    try {
+      const client = new MonochromeClient('https://monochrome.st', 'LOSSLESS');
+      const stream = await client.stream('98765');
+      expect(stream.statedCodec).toBe('flac');
+      expect(calls).toHaveLength(2);
+      const secondUrl = new URL(calls[1]!);
+      expect(secondUrl.searchParams.get('n')).toBe('1');
+      expect(secondUrl.searchParams.get('failed')).toBe('provider-a');
+    } finally {
+      queryClient.setQueryData(extensionQueryKey, null);
+    }
   });
 });

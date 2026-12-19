@@ -573,7 +573,7 @@ export class YouTubeEngine {
     const abort = new AbortController();
     this.trackAbort = abort;
     const lookup: Lookup = { promise: Promise.resolve(null), settled: false, value: null };
-    lookup.promise = addonStreamFor(targetOf(meta), abort.signal)
+    lookup.promise = addonStreamFor(targetOf(meta), abort.signal, { strictLength: false })
       .catch((error: unknown) => {
         trackLog.w(`addon lookup failed: ${describe(error)}`);
         return null;
@@ -700,16 +700,17 @@ export class YouTubeEngine {
     if (inFlight) {
       const late = await inFlight;
       if (signal.aborted) return null;
-      // It ran to an answer with no time limit: nothing there means nothing to find.
-      if (!late) return null;
-      const why = refusal(late);
-      if (!why) return late;
-      trackLog.d(`${late.sourceName}'s ${summary(late.format)} ${why}; asking the others`, videoId);
-      exclude = late.configId;
+      if (late) {
+        const why = refusal(late);
+        if (!why) return late;
+        trackLog.d(`${late.sourceName}'s ${summary(late.format)} ${why}; asking the others`, videoId);
+        exclude = late.configId;
+      }
     }
     const fresh = await addonStreamFor({ ...targetOf(meta), durationSec }, signal, {
       exclude,
       requireSharedArtist: false,
+      strictLength: true,
     });
     if (signal.aborted) return null;
     if (!fresh) {

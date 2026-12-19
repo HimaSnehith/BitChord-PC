@@ -34,9 +34,9 @@ cd D:\repos\BitChord-PC\desktop
 .\node_modules\.bin\electron.cmd .
 ```
 
-Build unsigned Windows portable `.exe` (`desktop\release\BitChord-<version>-win-x64.exe`):
+Build unsigned native Windows NSIS installer `.exe` (`desktop\release\BitChord-<version>-win-x64.exe`):
 ```powershell
 cd D:\repos\BitChord-PC\desktop
 node scripts/build.mjs --with-app
-.\node_modules\.bin\electron-builder.cmd --win portable --x64 --publish never
+.\node_modules\.bin\electron-builder.cmd --win nsis --x64 --publish never
 ```

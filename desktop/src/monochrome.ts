@@ -35,6 +35,9 @@ export const monochromeScheme: CustomScheme = {
 const CHALLENGE_TIMEOUT_MS = 120_000;
 const DEFAULT_TOKEN_TTL_MS = 3 * 60 * 60 * 1000;
 const MONOCHROME_UA = 'BitChord/1.0';
+const SOURCE_PICKER_RAW_URL = 'https://raw.githubusercontent.com/monochrome-music/monochrome/main/js/source-picker.js';
+const PLAYBACK_SESSION_RAW_URL = 'https://raw.githubusercontent.com/monochrome-music/monochrome/main/js/playback-session.js';
+const INSTANCES_MD_RAW_URL = 'https://raw.githubusercontent.com/monochrome-music/monochrome/main/INSTANCES.md';
 
 interface PersistedMonochrome {
   token?: string;
@@ -139,12 +142,20 @@ function dedupeUrls(urls: string[]): string[] {
   return out;
 }
 
-/** Whether [url] belongs to monochrome.st or one of its API/edge subdomains. */
+/** Whether [url] belongs to monochrome.st or one of its discovered API/edge hosts. */
 export function isMonochromeProtectedHost(url: URL | string): boolean {
   try {
     const parsed = typeof url === 'string' ? new URL(url) : url;
     const host = parsed.hostname.toLowerCase();
-    return host === 'monochrome.st' || host.endsWith('.monochrome.st');
+    if (host === 'monochrome.st' || host.endsWith('.monochrome.st')) return true;
+    const knownHosts = [apiEndpoint, challengeUrl, ...endpoints];
+    return knownHosts.some((entry) => {
+      try {
+        return new URL(entry).hostname.toLowerCase() === host;
+      } catch {
+        return false;
+      }
+    });
   } catch {
     return false;
   }
@@ -226,16 +237,30 @@ export function prepareMonochromeRequest(
     return { url: rawUrl, protectedHost: false };
   }
   headers['User-Agent'] = MONOCHROME_UA;
-  if (currentToken && tokenExpiresAt !== null && tokenExpiresAt > Date.now() && !parsed.searchParams.has('s')) {
+  if (currentToken && tokenExpiresAt !== null && tokenExpiresAt > Date.now()) {
     parsed.searchParams.set('s', currentToken);
   }
   return { url: parsed.toString(), protectedHost: true };
 }
 
-/** Marks the cached Turnstile token expired after an HTTP 401 on a protected host. */
+/**
+ * Marks the cached Turnstile token expired after an HTTP 401 on the active
+ * Monochrome API host (or when no valid token is held). A 401 on a secondary
+ * failover mirror does not destroy an active primary token.
+ */
 export function notifyMonochromeUnauthorized(rawUrl: string): void {
   if (!isMonochromeProtectedHost(rawUrl)) return;
   ensureLoaded();
+  let reqOrigin = '';
+  try {
+    reqOrigin = new URL(rawUrl).origin;
+  } catch {
+    reqOrigin = '';
+  }
+  const hasValidToken = Boolean(currentToken && tokenExpiresAt !== null && tokenExpiresAt > Date.now());
+  if (hasValidToken && reqOrigin && reqOrigin !== apiEndpoint) {
+    return;
+  }
   if (!currentToken && hadExpiredToken) return;
   currentToken = null;
   tokenExpiresAt = null;
@@ -325,27 +350,70 @@ export async function exchangeTurnstileToken(turnstileToken: string): Promise<{ 
   throw lastFailure;
 }
 
-/** Probes configured mirrors & monochrome.st bundle hints to pick the fastest healthy v2 node. */
-export async function refreshMonochromeEndpoints(): Promise<MonochromeSessionState> {
-  ensureLoaded();
-  const discovered = [...endpoints];
+async function fetchGitHubText(url: string): Promise<string | null> {
   try {
-    const htmlRes = await net.fetch('https://monochrome.st/', {
+    const res = await net.fetch(url, {
       headers: { 'User-Agent': MONOCHROME_UA },
       credentials: 'omit',
       signal: AbortSignal.timeout(6_000),
       bypassCustomProtocolHandlers: true,
     });
-    if (htmlRes.ok) {
-      const html = await htmlRes.text();
-      const hosts = html.match(/https:\/\/apiv2[a-z0-9-]*\.monochrome\.st/gi) ?? [];
-      for (const h of hosts) discovered.push(h);
-    }
+    if (!res.ok) return null;
+    const text = await res.text();
+    return text.trim() ? text : null;
   } catch {
-    // Keep existing known mirrors if monochrome.st HTML probe fails.
+    return null;
+  }
+}
+
+/**
+ * Discovers upstream Monochrome endpoints from GitHub (`source-picker.js`,
+ * `playback-session.js`, `INSTANCES.md`) and probes known mirrors. Keeps
+ * `apiEndpoint` on the canonical `API_ROOT` when healthy instead of flipping
+ * between mirrors on small probe latency differences.
+ */
+export async function refreshMonochromeEndpoints(): Promise<MonochromeSessionState> {
+  ensureLoaded();
+  let canonicalPrimary = DEFAULT_MONOCHROME_API;
+  const discovered: string[] = [];
+
+  const [sourcePickerJs, playbackSessionJs, instancesMd] = await Promise.all([
+    fetchGitHubText(SOURCE_PICKER_RAW_URL),
+    fetchGitHubText(PLAYBACK_SESSION_RAW_URL),
+    fetchGitHubText(INSTANCES_MD_RAW_URL),
+  ]);
+
+  if (sourcePickerJs) {
+    const apiRootMatch = /export\s+const\s+API_ROOT\s*=\s*['"](https?:\/\/[^'"]+)['"]/.exec(sourcePickerJs);
+    if (apiRootMatch?.[1] && isHttpUrl(apiRootMatch[1])) {
+      canonicalPrimary = normalizeOrigin(apiRootMatch[1]);
+      discovered.push(canonicalPrimary);
+    }
+  }
+  if (playbackSessionJs) {
+    const challengeMatch = /CHALLENGE_URL\s*=\s*['"](https?:\/\/[^'"]+)['"]/.exec(playbackSessionJs);
+    const sessionMatch = /SESSION_ENDPOINT\s*=\s*['"](https?:\/\/[^'"]+)['"]/.exec(playbackSessionJs);
+    if (sessionMatch?.[1] && isHttpUrl(sessionMatch[1])) {
+      discovered.push(normalizeOrigin(sessionMatch[1]));
+    }
+    if (challengeMatch?.[1] && isHttpUrl(challengeMatch[1])) {
+      challengeUrl = challengeMatch[1];
+    }
+    const hostsSetMatch = /PROTECTED_HOSTS\s*=\s*new\s+Set\(\[([^\]]+)\]\)/.exec(playbackSessionJs);
+    if (hostsSetMatch?.[1]) {
+      for (const m of hostsSetMatch[1].matchAll(/['"]([a-z0-9.-]+)['"]/gi)) {
+        const host = m[1]!.toLowerCase();
+        if (host.startsWith('apiv2') || host.includes('api')) discovered.push(`https://${host}`);
+      }
+    }
+  } else if (instancesMd) {
+    const mdMatch = /\((https?:\/\/monochrome\.[^)\s]+)\)/.exec(instancesMd);
+    if (mdMatch?.[1] && isHttpUrl(mdMatch[1])) {
+      challengeUrl = `${normalizeOrigin(mdMatch[1])}/challenge`;
+    }
   }
 
-  const candidates = dedupeUrls(discovered);
+  const candidates = dedupeUrls([canonicalPrimary, ...discovered, ...endpoints]);
   const probes = await Promise.all(
     candidates.map(async (base) => {
       const started = Date.now();
@@ -366,8 +434,10 @@ export async function refreshMonochromeEndpoints(): Promise<MonochromeSessionSta
   );
 
   const healthy = probes.filter((p) => p.healthy).sort((a, b) => a.ms - b.ms);
+  const canonicalHealthy = probes.find((p) => p.base === canonicalPrimary && p.healthy);
   endpoints = candidates;
-  if (healthy[0]) apiEndpoint = healthy[0].base;
+  if (canonicalHealthy) apiEndpoint = canonicalHealthy.base;
+  else if (healthy[0]) apiEndpoint = healthy[0].base;
   persist();
   return emitState();
 }

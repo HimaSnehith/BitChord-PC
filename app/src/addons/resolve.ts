@@ -147,7 +147,13 @@ const emptyStream: AddonStream = {
 
 // ── Matching a queued track ──────────────────────────────────────────────────────
 
-const candidate = (row: AddonTrack) => ({ title: row.title, artist: row.artist, durationSec: row.durationSec, album: row.album || null });
+const candidate = (row: AddonTrack) => ({
+  title: row.title,
+  artist: row.artist,
+  durationSec: row.durationSec,
+  album: row.album || null,
+  explicit: row.explicit ?? null,
+});
 
 /**
  * Rows in the order worth opening (SourceResolver.preferred): the same
@@ -180,7 +186,7 @@ async function matchAndStream(
   source: AddonConfig,
   target: MatchTarget,
   signal?: AbortSignal,
-  opts: { forDownload?: boolean; requireLossless?: boolean; requireSharedArtist?: boolean } = {},
+  opts: { forDownload?: boolean; requireLossless?: boolean; requireSharedArtist?: boolean; strictLength?: boolean } = {},
 ): Promise<ResolvedAddonStream | null> {
   const client = clientFor(source);
   const name = addonName(source);
@@ -208,7 +214,9 @@ async function matchAndStream(
       matches = matches.filter((m) => sharesArtist(target.artist!, m.artist));
     }
     // The bar for standing in for one recording: the same runtime, to the second or so.
-    const strict = target.durationSec != null;
+    // On the latency-critical start-of-track race (strictLength=false), TrackMatcher's 30s bar
+    // and preferred()'s 3s ranking decide, matching SourceResolver.substituteForYouTube on Android.
+    const strict = (opts.strictLength ?? (opts.forDownload === true || opts.requireSharedArtist === false)) && target.durationSec != null;
     const slack = lengthSlackSec();
     if (strict) {
       const outside = matches.filter((m) => !withinSeconds(candidate(m), target, slack));
@@ -253,7 +261,14 @@ export async function addonStreamFor(
     forDownload = false,
     requireLossless = false,
     requireSharedArtist = true,
-  }: { exclude?: string | null; forDownload?: boolean; requireLossless?: boolean; requireSharedArtist?: boolean } = {},
+    strictLength,
+  }: {
+    exclude?: string | null;
+    forDownload?: boolean;
+    requireLossless?: boolean;
+    requireSharedArtist?: boolean;
+    strictLength?: boolean;
+  } = {},
 ): Promise<ResolvedAddonStream | null> {
   await ensureAddonsLoaded();
   if (!useAddons.getState().playFromAddons || !target.title.trim() || target.isVideo) return null;
@@ -265,7 +280,7 @@ export async function addonStreamFor(
   }
   if (!sources.length) return null;
   const runs = sources.map((source) =>
-    matchAndStream(source, target, signal, { forDownload, requireLossless, requireSharedArtist }).catch(() => null),
+    matchAndStream(source, target, signal, { forDownload, requireLossless, requireSharedArtist, strictLength }).catch(() => null),
   );
   const answers: (ResolvedAddonStream | null | undefined)[] = sources.map(() => undefined);
   return new Promise((resolve) => {
