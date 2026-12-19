@@ -85,7 +85,7 @@ export function redact(url: string): string {
 }
 
 /** Answers shared while in flight and kept for [ttl] once they succeed (SharedCalls.kt). */
-class SharedCalls<T> {
+export class SharedCalls<T> {
   private readonly entries = new Map<string, { promise: Promise<T>; doneAt: number | null }>();
 
   constructor(private readonly ttlMs: number) {}
@@ -121,7 +121,18 @@ class SharedCalls<T> {
 
 const keyOf = (...parts: string[]) => parts.map((p) => `${p.length}:${p}`).join('|');
 
-export class AddonClient {
+export interface AddonSourceClient {
+  readonly baseUrl: string;
+  manifest(fresh?: boolean): Promise<AddonManifest>;
+  search(query: string, title?: string, artist?: string): Promise<AddonTrack[]>;
+  stream(trackId: string, stereoOnly?: boolean): Promise<AddonStream>;
+  probeSearch(): Promise<number>;
+  checkAuth(): Promise<void>;
+  clearCompletedTrackCalls(): void;
+  clear(): void;
+}
+
+export class AddonClient implements AddonSourceClient {
   readonly baseUrl: string;
   private readonly manifests = new SharedCalls<AddonManifest>(MANIFEST_TTL_MS);
   private readonly searches = new SharedCalls<AddonTrack[]>(SEARCH_TTL_MS);

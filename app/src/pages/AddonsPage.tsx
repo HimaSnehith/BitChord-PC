@@ -1,5 +1,5 @@
-import { useMutation, useQuery } from '@tanstack/react-query';
-import { ChevronDown, ChevronUp, Plus, Trash2 } from 'lucide-react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ChevronDown, ChevronUp, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Dialog, DialogButton, dialogField } from '@/components/Dialog';
@@ -9,6 +9,11 @@ import { Select } from '@/components/Select';
 import { config } from '@/config';
 import { useParty } from '@/party/listenTogether';
 import {
+  initMonochromeSessionSync,
+  isMonochromeStUrl,
+  useMonochromeSession,
+} from '@/addons/monochromeSession';
+import {
   addonName,
   addonsEditor,
   checkHealth,
@@ -16,6 +21,7 @@ import {
   duplicateOf,
   ensureAddonsLoaded,
   identifyAddon,
+  isMonochromeConfig,
   MAX_LENGTH_SLACK_SEC,
   MIN_LENGTH_SLACK_SEC,
   useAddons,
@@ -42,7 +48,11 @@ export default function AddonsPage() {
   const lengthSlackSec = useAddons((s) => s.lengthSlackSec);
   const setLengthSlackSec = useAddons((s) => s.setLengthSlackSec);
   const inParty = useParty((s) => !!s.code);
-  useEffect(() => void ensureAddonsLoaded(), []);
+  const hasMonochromeSt = sources.some((s) => isMonochromeStUrl(s.baseUrl));
+  useEffect(() => {
+    void ensureAddonsLoaded();
+    void initMonochromeSessionSync();
+  }, []);
 
   if (!config.desktop) {
     return (
@@ -99,11 +109,133 @@ export default function AddonsPage() {
           <AddAddon />
         </section>
         <p className={settingsUi.footer}>
-          An addon is a server you host or were given a link to. BitChord asks it for songs over plain HTTP; no code is downloaded or run.
-          Addons are asked in this order, before YouTube Music.
+          An addon is a server you host or were given a link to (including Monochrome at{' '}
+          <span className="text-primary">https://monochrome.st</span>). BitChord asks it for songs over plain HTTP; no code is
+          downloaded or run. Addons are asked in this order, before YouTube Music.
         </p>
+        {hasMonochromeSt && <MonochromeSessionSection />}
       </div>
     </div>
+  );
+}
+
+function formatRemaining(expiresAt: number | null, nowMs: number): string {
+  if (!expiresAt) return '';
+  const diffSec = Math.max(0, Math.round((expiresAt - nowMs) / 1000));
+  if (diffSec <= 0) return 'expired';
+  const h = Math.floor(diffSec / 3600);
+  const m = Math.floor((diffSec % 3600) / 60);
+  const s = diffSec % 60;
+  if (h > 0) return `${h}h ${m}m left`;
+  if (m > 0) return `${m}m ${s}s left`;
+  return `${s}s left`;
+}
+
+function MonochromeSessionSection() {
+  const queryClient = useQueryClient();
+  const state = useMonochromeSession((s) => s.state);
+  const verifying = useMonochromeSession((s) => s.verifying);
+  const verify = useMonochromeSession((s) => s.verify);
+  const clear = useMonochromeSession((s) => s.clear);
+  const refreshEndpoints = useMonochromeSession((s) => s.refreshEndpoints);
+  const [refreshingNodes, setRefreshingNodes] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (state.status !== 'verified' || !state.expiresAt) return;
+    const id = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [state.status, state.expiresAt]);
+
+  let host = state.apiEndpoint;
+  try {
+    host = new URL(state.apiEndpoint).host;
+  } catch {
+    // Keep raw endpoint string.
+  }
+
+  const remaining = state.status === 'verified' ? formatRemaining(state.expiresAt, nowMs) : '';
+  const dot =
+    state.status === 'verified' && remaining !== 'expired'
+      ? 'bg-green'
+      : state.status === 'verifying'
+        ? 'bg-tertiary'
+        : 'bg-red';
+
+  const statusText =
+    state.status === 'verifying' || verifying
+      ? 'Waiting for Cloudflare verification…'
+      : state.status === 'verified' && remaining !== 'expired'
+        ? `Session active${remaining ? ` · ${remaining}` : ''} · ${host}`
+        : state.status === 'expired'
+          ? `Session expired · ${state.lastError ?? 'Click Verify to renew'}`
+          : state.lastError
+            ? `${state.lastError} · ${host}`
+            : `Verification needed to unlock Monochrome FLAC streams · ${host}`;
+
+  const handleVerify = async () => {
+    await verify(true);
+    await queryClient.invalidateQueries({ queryKey: ['addons', 'health'] });
+  };
+
+  const handleClear = async () => {
+    await clear();
+    await queryClient.invalidateQueries({ queryKey: ['addons', 'health'] });
+    toast('Cleared Monochrome session');
+  };
+
+  const handleRefreshNodes = async () => {
+    setRefreshingNodes(true);
+    try {
+      const next = await refreshEndpoints();
+      await queryClient.invalidateQueries({ queryKey: ['addons', 'health'] });
+      if (next) toast(`Monochrome node: ${new URL(next.apiEndpoint).host}`);
+    } finally {
+      setRefreshingNodes(false);
+    }
+  };
+
+  return (
+    <>
+      <h2 className={settingsUi.sectionHeader}>Monochrome Session</h2>
+      <section className={settingsUi.group}>
+        <div className={`${settingsUi.row} flex-wrap gap-3`}>
+          <div className="flex min-w-0 flex-1 items-start gap-3">
+            <span className={`mt-[7px] size-2 flex-none rounded-full ${dot}`} aria-hidden />
+            <div className={`${settingsUi.rowText} min-w-0`}>
+              <span className="inline-flex items-center gap-1.5">
+                <ShieldCheck size={15} className="text-secondary" aria-hidden />
+                <span>monochrome.st Token</span>
+              </span>
+              <span className={settingsUi.rowDetail}>{statusText}</span>
+            </div>
+          </div>
+          <div className="flex flex-none items-center gap-1.5">
+            <button
+              type="button"
+              className={settingsUi.inlineButton}
+              disabled={verifying || state.status === 'verifying'}
+              onClick={() => void handleVerify()}
+            >
+              {verifying || state.status === 'verifying' ? 'Verifying…' : state.status === 'verified' ? 'Renew' : 'Verify'}
+            </button>
+            <button
+              type="button"
+              className={settingsUi.inlineButton}
+              disabled={refreshingNodes}
+              onClick={() => void handleRefreshNodes()}
+            >
+              {refreshingNodes ? 'Probing…' : 'Probe Nodes'}
+            </button>
+            {(state.status === 'verified' || state.status === 'expired') && (
+              <button type="button" className={settingsUi.inlineButton} onClick={() => void handleClear()}>
+                Clear
+              </button>
+            )}
+          </div>
+        </div>
+      </section>
+    </>
   );
 }
 
@@ -116,8 +248,10 @@ function healthLine(health: AddonHealth | undefined, pending: boolean): { text: 
 
 function AddonRow({ source, first, last }: { source: AddonConfig; first: boolean; last: boolean }) {
   const [confirming, setConfirming] = useState(false);
+  const monoSessionStatus = useMonochromeSession((s) => (isMonochromeConfig(source) ? s.state.status : null));
+  const monoEndpoint = useMonochromeSession((s) => (isMonochromeConfig(source) ? s.state.apiEndpoint : null));
   const health = useQuery({
-    queryKey: ['addons', 'health', source.id, source.baseUrl, source.pickedQuality],
+    queryKey: ['addons', 'health', source.id, source.baseUrl, source.pickedQuality, monoSessionStatus, monoEndpoint],
     queryFn: () => checkHealth(source),
     staleTime: 60_000,
     enabled: source.enabled,
@@ -218,6 +352,9 @@ function AddAddonDialog({ onClose }: { onClose: () => void }) {
       addonsEditor.add(source);
       toast(`Added ${addonName(source)}`);
       onClose();
+      if (isMonochromeStUrl(source.baseUrl) && useMonochromeSession.getState().state.status !== 'verified') {
+        void useMonochromeSession.getState().verify(true);
+      }
     },
   });
   const submit = () => {
@@ -226,7 +363,7 @@ function AddAddonDialog({ onClose }: { onClose: () => void }) {
   return (
     <Dialog
       title="Add an Addon"
-      description="Paste the addon’s URL, either its root or its manifest.json. BitChord reads what it can search and stream, then asks it for tracks over plain HTTP."
+      description="Paste an addon URL, manifest.json, or Monochrome (https://monochrome.st or instances.json). BitChord checks what it supports and streams audio cleanly."
       onClose={onClose}
       onSubmit={submit}
       actions={
@@ -242,7 +379,7 @@ function AddAddonDialog({ onClose }: { onClose: () => void }) {
         <input
           className={dialogField}
           type="url"
-          placeholder="https://addon.example.com"
+          placeholder="https://monochrome.st or https://addon.example.com"
           value={url}
           spellCheck={false}
           autoComplete="off"

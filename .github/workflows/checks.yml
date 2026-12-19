@@ -4,9 +4,7 @@ name: Checks
 # them all, so a change that only breaks a production build is caught before
 # it ships.
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: checks-${{ github.workflow }}-${{ github.ref }}

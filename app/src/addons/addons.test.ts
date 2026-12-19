@@ -7,6 +7,12 @@ import { endpoint, manifestUrl, normalizeBase, redact } from './client';
 import { formatOf, isBetter, isLossless, qualityTier, summary, unplayable } from './format';
 import { mimeTypeFor } from './media';
 import { asFlag, parseManifest, parseSearch, parseStream, qualityOptions } from './models';
+import { mergeMonochromeSearchTracks, parseHifiStream, parseInstancesDocument } from './monochrome';
+import {
+  isMonochromeInstancesUrl,
+  isMonochromeStUrl,
+  migrateLegacyMonochromeUrl,
+} from './monochromeSession';
 import { parseTrackKey, trackKey } from './resolve';
 
 const TOKEN = 'eyJ2Ijo3.abc-DEF_123';
@@ -115,5 +121,94 @@ describe('manifest switches and keys', () => {
     const key = trackKey('cfg-1', 'tidal:58990515::x');
     expect(parseTrackKey(key)).toEqual({ configId: 'cfg-1', trackId: 'tidal:58990515::x' });
     expect(parseTrackKey('dQw4w9WgXcQ')).toBeNull();
+  });
+});
+
+describe('Monochrome URL helpers and parsers', () => {
+  it('recognizes monochrome.st, legacy search-api, and instances.json URLs', () => {
+    expect(isMonochromeStUrl('https://monochrome.st')).toBe(true);
+    expect(isMonochromeStUrl('https://apiv2.monochrome.st/')).toBe(true);
+    expect(isMonochromeInstancesUrl('https://raw.githubusercontent.com/monochrome-music/monochrome/main/public/instances.json')).toBe(true);
+    expect(migrateLegacyMonochromeUrl('https://search-api.monochrome.st')).toBe('https://apiv2.monochrome.st');
+    expect(migrateLegacyMonochromeUrl('https://apiv2n2.monochrome.st')).toBe('https://apiv2n2.monochrome.st');
+  });
+
+  it('merges /default and /catalog tracks with native numeric IDs ordered first', () => {
+    const merged = mergeMonochromeSearchTracks(
+      [
+        {
+          id: 'src:ext:1',
+          title: 'Song A',
+          artist: 'Artist A',
+          album: 'Album',
+          durationSec: 200,
+          artwork: null,
+          audioQuality: 'LOSSLESS',
+          format: 'FLAC',
+          isHiRes: false,
+          isDolbyAtmos: false,
+          streamURL: null,
+        },
+      ],
+      [
+        {
+          id: '123456',
+          title: 'Song A',
+          artist: 'Artist A',
+          album: 'Album',
+          durationSec: 200,
+          artwork: null,
+          audioQuality: 'LOSSLESS',
+          format: 'FLAC',
+          isHiRes: false,
+          isDolbyAtmos: false,
+          streamURL: null,
+        },
+        {
+          id: 'src:ext:1',
+          title: 'Song A',
+          artist: 'Artist A',
+          album: 'Album',
+          durationSec: 200,
+          artwork: null,
+          audioQuality: 'LOSSLESS',
+          format: 'FLAC',
+          isHiRes: false,
+          isDolbyAtmos: false,
+          streamURL: null,
+        },
+      ],
+    );
+    expect(merged.map((t) => t.id)).toEqual(['123456', 'src:ext:1']);
+  });
+
+  it('parses instances.json variants and BTS/DASH hifi-api stream manifests', () => {
+    expect(
+      parseInstancesDocument({
+        apis: [{ url: 'https://hifi1.example/' }],
+        streaming: ['https://hifi2.example'],
+      }),
+    ).toEqual(['https://hifi1.example', 'https://hifi2.example']);
+
+    const btsEncoded = btoa(
+      JSON.stringify({
+        mimeType: 'audio/flac',
+        codecs: 'flac',
+        encryptionType: 'NONE',
+        urls: ['https://cdn.example/track.flac'],
+      }),
+    );
+    const stream = parseHifiStream({
+      data: {
+        audioQuality: 'LOSSLESS',
+        bitDepth: 16,
+        sampleRate: 44100,
+        manifestMimeType: 'application/vnd.tidal.bts',
+        manifest: btsEncoded,
+      },
+    });
+    expect(stream.url).toBe('https://cdn.example/track.flac');
+    expect(stream.statedCodec).toBe('flac');
+    expect(stream.bits).toBe(16);
   });
 });

@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  asideLanguages,
   best,
   foldLatin,
   hasConflictingAlbums,
   matches,
   queries,
   romajiOf,
+  score,
+  secondaryArtistQuery,
   uniquelyMostCreditedCloseMatch,
   type MatchCandidate,
 } from './trackMatcher';
@@ -166,5 +169,37 @@ describe('Latin accents (TrackMatcherAccentsTest)', () => {
 
   it('keeps the marks of other scripts', () => {
     expect(foldLatin('दिल')).not.toBe(foldLatin('दल'));
+  });
+});
+
+describe('TrackMatcher Monochrome matching improvements', () => {
+  it('blocks mismatched explicit regional language versions while allowing unlabelled matches', () => {
+    expect(asideLanguages('Idhe Idhe (From "Hi Nanna (Telugu)")', 'Hi Nanna (Telugu)')).toEqual(new Set(['telugu']));
+    expect(
+      score(song('Idhe Idhe (Malayalam)', 'Hesham Abdul Wahab', '3:32', 'Hi Nanna (Malayalam)'), {
+        title: 'Idhe Idhe',
+        artist: 'Hesham Abdul Wahab',
+        durationSec: 212,
+        album: 'Hi Nanna (Telugu)',
+      }),
+    ).toBeNull();
+    expect(
+      score(song('Idhe Idhe', 'Hesham Abdul Wahab', '3:32', 'Hi Nanna (Telugu)'), {
+        title: 'Idhe Idhe',
+        artist: 'Hesham Abdul Wahab',
+        durationSec: 212,
+        album: 'Hi Nanna (Telugu)',
+      }),
+    ).not.toBeNull();
+  });
+
+  it('strips YouTube Topic suffixes and generates secondary artist fallback queries', () => {
+    expect(queries({ title: 'Idhe Idhe', artist: 'Hesham Abdul Wahab - Topic' })).toEqual([
+      'idhe idhe hesham abdul wahab',
+      'idhe idhe',
+    ]);
+    expect(secondaryArtistQuery({ title: 'Tum Se', artist: 'Sachin-Jigar, Raghav Chaitanya' })).toBe(
+      'tum se raghav chaitanya',
+    );
   });
 });

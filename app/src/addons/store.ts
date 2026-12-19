@@ -2,8 +2,18 @@ import { create } from 'zustand';
 import { config } from '@/config';
 import { getBridge } from '@/extension/bridge';
 import { trackLog } from '@/playback/trackLog';
-import { AddonClient, AddonNotFound, AddonRejected, AddonUnavailable, endpoint, manifestUrl, normalizeBase, redact } from './client';
+import { AddonClient, AddonNotFound, AddonRejected, AddonUnavailable, endpoint, manifestUrl, normalizeBase, redact, type AddonSourceClient } from './client';
 import { displayNameOf, isPlayable, parseManifest, qualityOptions, type AddonManifest, type AddonQualityOption } from './models';
+import { MonochromeClient } from './monochrome';
+import {
+  DEFAULT_MONOCHROME_API,
+  initMonochromeSessionSync,
+  isMonochromeInstancesUrl,
+  isMonochromeStUrl,
+  isMonochromeUrl,
+  migrateLegacyMonochromeUrl,
+  useMonochromeSession,
+} from './monochromeSession';
 
 /**
  * The user's addons (SourceRegistry.kt, addons only: the desktop app's other
@@ -13,6 +23,8 @@ import { displayNameOf, isPlayable, parseManifest, qualityOptions, type AddonMan
  */
 export interface AddonConfig {
   id: string;
+  /** `'monochrome'` for monochrome.st / hifi-api / instances.json sources; omitted or `'addon'` for Stremio addons. */
+  kind?: 'addon' | 'monochrome';
   /** What the addon calls itself (its manifest's name), or what the user typed. */
   label: string;
   baseUrl: string;
@@ -97,14 +109,22 @@ export const lengthSlackSec = () => useAddons.getState().lengthSlackSec;
 
 // ── Clients: one per source, kept while its address and pick are unchanged ──────
 
-const clients = new Map<string, { client: AddonClient; baseUrl: string; picked: string | null }>();
+const clients = new Map<string, { client: AddonSourceClient; baseUrl: string; picked: string | null; kind: 'addon' | 'monochrome' }>();
 
-export function clientFor(source: AddonConfig): AddonClient {
+export function isMonochromeConfig(source: Pick<AddonConfig, 'kind' | 'baseUrl'>): boolean {
+  return source.kind === 'monochrome' || isMonochromeUrl(source.baseUrl);
+}
+
+export function clientFor(source: AddonConfig): AddonSourceClient {
+  const kind: 'addon' | 'monochrome' = isMonochromeConfig(source) ? 'monochrome' : 'addon';
   const held = clients.get(source.id);
-  if (held && held.baseUrl === source.baseUrl && held.picked === source.pickedQuality) return held.client;
+  if (held && held.baseUrl === source.baseUrl && held.picked === source.pickedQuality && held.kind === kind) {
+    return held.client;
+  }
   held?.client.clear();
-  const client = new AddonClient(source.baseUrl, source.pickedQuality);
-  clients.set(source.id, { client, baseUrl: source.baseUrl, picked: source.pickedQuality });
+  const client: AddonSourceClient =
+    kind === 'monochrome' ? new MonochromeClient(source.baseUrl, source.pickedQuality) : new AddonClient(source.baseUrl, source.pickedQuality);
+  clients.set(source.id, { client, baseUrl: source.baseUrl, picked: source.pickedQuality, kind });
   return client;
 }
 
@@ -145,26 +165,37 @@ export function ensureAddonsLoaded(): Promise<void> {
   if (!config.desktop) return Promise.resolve();
   loading ??= (async () => {
     try {
+      void initMonochromeSessionSync();
       const bridge = await waitForBridge();
       const answer = bridge ? await bridge.call('addon.loadSources', {}) : { sources: null };
+      let migrated = false;
       const sources = (answer.sources ?? []).flatMap((raw) => {
         const s = raw as Partial<AddonConfig>;
-        return s && typeof s.id === 'string' && typeof s.baseUrl === 'string'
-          ? [
-              {
-                id: s.id,
-                label: s.label ?? '',
-                baseUrl: s.baseUrl,
-                enabled: s.enabled !== false,
-                qualityOptions: Array.isArray(s.qualityOptions) ? s.qualityOptions : [],
-                pickedQuality: s.pickedQuality ?? null,
-                bitchordAuth: s.bitchordAuth ?? null,
-                downloadsAllowed: s.downloadsAllowed ?? null,
-              },
-            ]
-          : [];
+        if (!s || typeof s.id !== 'string' || typeof s.baseUrl !== 'string') return [];
+        const nextUrl = migrateLegacyMonochromeUrl(s.baseUrl);
+        if (nextUrl !== s.baseUrl) migrated = true;
+        const kind: 'addon' | 'monochrome' = s.kind ?? (isMonochromeUrl(nextUrl) ? 'monochrome' : 'addon');
+        if (s.kind !== kind) migrated = true;
+        return [
+          {
+            id: s.id,
+            kind,
+            label: s.label ?? '',
+            baseUrl: nextUrl,
+            enabled: s.enabled !== false,
+            qualityOptions: Array.isArray(s.qualityOptions) ? s.qualityOptions : [],
+            pickedQuality: s.pickedQuality ?? null,
+            bitchordAuth: s.bitchordAuth ?? null,
+            downloadsAllowed: s.downloadsAllowed ?? null,
+          },
+        ];
       });
       useAddons.setState({ sources, loaded: true });
+      if (migrated) {
+        void bridge
+          ?.call('addon.saveSources', { sources })
+          .catch((error: unknown) => trackLog.w(`addons: couldn’t save migrated list: ${String(error)}`));
+      }
     } catch (error) {
       trackLog.w(`addons: couldn’t read the saved list: ${String(error)}`);
       useAddons.setState({ loaded: true });
@@ -248,12 +279,41 @@ export async function identifyAddon(raw: string, existing?: AddonConfig): Promis
     throw new AddonRejected('That is not a web address BitChord can open');
   }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') throw new AddonRejected('Addons are reached over HTTP(S)');
+
+  const fromMonochrome = async (monochromeBase: string, labelOverride?: string): Promise<AddonConfig> => {
+    const mono = new MonochromeClient(monochromeBase);
+    await mono.probeSearch();
+    const manifest = await mono.manifest();
+    const options = qualityOptions(manifest);
+    return {
+      id: existing?.id ?? crypto.randomUUID(),
+      kind: 'monochrome',
+      label: labelOverride ?? (manifest.name || parsed.host),
+      baseUrl: mono.baseUrl,
+      enabled: existing?.enabled ?? true,
+      qualityOptions: options,
+      pickedQuality: options.some((o) => o.value === existing?.pickedQuality) ? existing!.pickedQuality : null,
+      bitchordAuth: false,
+      downloadsAllowed: true,
+    };
+  };
+
+  if (isMonochromeStUrl(raw)) {
+    const host = parsed.hostname.toLowerCase();
+    const targetBase =
+      host === 'monochrome.st' || host === 'www.monochrome.st' || host === 'search-api.monochrome.st'
+        ? DEFAULT_MONOCHROME_API
+        : normalizeBase(raw);
+    return fromMonochrome(targetBase, 'Monochrome');
+  }
+
   const base = normalizeBase(raw);
   const probe = new AddonClient(base);
   const fromManifest = (manifest: AddonManifest): AddonConfig => {
     const options = qualityOptions(manifest);
     return {
       id: existing?.id ?? crypto.randomUUID(),
+      kind: 'addon',
       label: displayNameOf(manifest),
       baseUrl: base,
       enabled: existing?.enabled ?? true,
@@ -266,27 +326,36 @@ export async function identifyAddon(raw: string, existing?: AddonConfig): Promis
   };
 
   let firstFailure: unknown = null;
-  try {
-    return fromManifest(await probe.manifest());
-  } catch (error) {
-    firstFailure = error;
-  }
-  // A manifest under another name: the document that was pasted.
-  const pasted = parsed.pathname.split('/').pop() ?? '';
-  if (/\.json$/i.test(pasted) && pasted.toLowerCase() !== 'manifest.json') {
+  if (!isMonochromeInstancesUrl(raw)) {
     try {
-      const document = parseManifest(await probe.fetchDocument(endpoint(base, [pasted])));
-      if (document.id && isPlayable(document)) return fromManifest(document);
+      return fromManifest(await probe.manifest());
+    } catch (error) {
+      firstFailure = error;
+    }
+    // A manifest under another name: the document that was pasted.
+    const pasted = parsed.pathname.split('/').pop() ?? '';
+    if (/\.json$/i.test(pasted) && pasted.toLowerCase() !== 'manifest.json') {
+      try {
+        const document = parseManifest(await probe.fetchDocument(endpoint(base, [pasted])));
+        if (document.id && isPlayable(document)) return fromManifest(document);
+      } catch {
+        // Falls through to the search / monochrome probe.
+      }
+    }
+    try {
+      await probe.probeSearch();
+      trackLog.d(`addons: ${redact(base)} has no manifest, but /search answered`);
+      return { ...fromManifest({ id: base, name: '', version: '', resources: ['search', 'stream'], settings: [], downloadsAllowed: true, requiresBitChordAuth: false }), bitchordAuth: false };
     } catch {
-      // Falls through to the search probe.
+      // Falls through to Monochrome (instances.json or hifi-api).
     }
   }
   try {
-    await probe.probeSearch();
-    trackLog.d(`addons: ${redact(base)} has no manifest, but /search answered`);
-    return { ...fromManifest({ id: base, name: '', version: '', resources: ['search', 'stream'], settings: [], downloadsAllowed: true, requiresBitChordAuth: false }), bitchordAuth: false };
-  } catch {
-    // The manifest's failure says more than the probe's.
+    return await fromMonochrome(raw.trim(), isMonochromeInstancesUrl(raw) ? 'Monochrome' : `Monochrome (${parsed.host})`);
+  } catch (monoErr) {
+    if (isMonochromeInstancesUrl(raw)) {
+      if (monoErr instanceof Error) throw monoErr;
+    }
   }
   if (firstFailure instanceof AddonRejected || firstFailure instanceof AddonUnavailable) throw firstFailure;
   if (firstFailure instanceof AddonNotFound) throw new AddonRejected(`Nothing at ${manifestUrl(base).replace(/\?.*$/, '')}`);
@@ -318,6 +387,29 @@ export function duplicateOf(raw: string, exceptId?: string): AddonConfig | null 
  */
 export async function checkHealth(source: AddonConfig): Promise<AddonHealth> {
   const client = clientFor(source);
+  if (isMonochromeConfig(source)) {
+    try {
+      const manifest = await client.manifest();
+      recordPolicy(source.id, manifest);
+      await client.probeSearch();
+      if (isMonochromeStUrl(source.baseUrl)) {
+        const sessionState = useMonochromeSession.getState().state;
+        if (sessionState.status !== 'verified') {
+          return { kind: 'rejected', reason: 'Verification required — click Verify Monochrome below' };
+        }
+        try {
+          const host = new URL(sessionState.apiEndpoint).host;
+          return { kind: 'ok', detail: host };
+        } catch {
+          return { kind: 'ok', detail: 'monochrome.st' };
+        }
+      }
+      return { kind: 'ok', detail: 'hifi-api' };
+    } catch (failure) {
+      const reason = failure instanceof Error ? failure.message : 'Couldn’t reach Monochrome';
+      return failure instanceof AddonRejected ? { kind: 'rejected', reason } : { kind: 'unreachable', reason };
+    }
+  }
   try {
     const manifest = await client.manifest();
     recordPolicy(source.id, manifest);

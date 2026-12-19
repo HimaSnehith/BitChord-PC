@@ -43,6 +43,7 @@ interface TitleParts {
 const BASE = 100;
 const ARTIST_EXACT = 25;
 const ARTIST_SHARED = 10;
+const ARTIST_EXTRA_SHARED = 3;
 const CREDITS_DISAGREE = -30;
 const CREDIT_OVERRIDE_SEC = 2;
 const DURATION_TIGHT = 40;
@@ -50,6 +51,8 @@ const DURATION_LOOSE = 15;
 const ALBUM_EXACT = 35;
 const EXPLICIT_EXACT = 20;
 const CONTEXT_SHARED = 20;
+const LANGUAGE_EXACT = 25;
+const LANGUAGE_UNASKED_PENALTY = 5;
 const DURATION_TIGHT_SEC = 3;
 export const DURATION_LIMIT_SEC = 30;
 const VIDEO_DURATION_LIMIT_SEC = 90;
@@ -107,9 +110,21 @@ const ALBUM_NOISE_WORDS = new Set([
 ]);
 const TRAILING_NOISE = new Set([
   'song', 'songs', 'video', 'audio', 'lyrics', 'lyric', 'lyrical',
+  'visualizer', 'mv', 'remaster', 'remastered',
   'official', 'full', 'hd', 'hq', '4k', 'mp3', 'ost', 'soundtrack',
 ]);
 const JOINING_WORDS = new Set(['and']);
+const YOUTUBE_TYPE_LABELS = new Set([
+  'música', 'musica', 'vídeo', 'video', 'song', 'album', 'álbum', 'artista', 'artist',
+]);
+const TOPIC_SUFFIX = /\s*-\s*topic\s*$/i;
+const LANGUAGE_WORDS = new Set([
+  'telugu', 'tamil', 'malayalam', 'kannada', 'hindi', 'punjabi', 'bengali',
+  'marathi', 'gujarati', 'odia', 'assamese', 'bhojpuri', 'rajasthani', 'haryanvi',
+  'urdu', 'english', 'japanese', 'korean', 'spanish', 'french', 'german',
+  'italian', 'portuguese', 'arabic', 'turkish', 'russian', 'chinese', 'mandarin',
+  'cantonese',
+]);
 
 // ── Small helpers ──────────────────────────────────────────────────────────
 
@@ -165,7 +180,24 @@ export function searchableTitle(title: string, artist = ''): string {
 }
 
 export function primaryArtist(artist: string): string {
-  return normalize(artist).split(ARTIST_SEPARATORS)[0]?.trim() ?? '';
+  const clean = normalize(artist).replace(TOPIC_SUFFIX, '').trim();
+  const primary = clean.split(ARTIST_SEPARATORS)[0]?.trim() ?? '';
+  return YOUTUBE_TYPE_LABELS.has(primary) ? '' : primary;
+}
+
+/** Fallback query pairing the title with the second credited artist when primary misses. */
+export function secondaryArtistQuery(target: MatchTarget): string | null {
+  const title = searchableTitle(target.title, target.artist ?? '');
+  if (!title.trim()) return null;
+  const clean = normalize(target.artist ?? '').replace(TOPIC_SUFFIX, '').trim();
+  const artists = clean
+    .split(ARTIST_SEPARATORS)
+    .map((a) => a.trim())
+    .filter((a) => a.length > 0 && !YOUTUBE_TYPE_LABELS.has(a));
+  const primary = artists[0];
+  if (!primary) return null;
+  const secondary = artists.slice(1).find((a) => a !== primary);
+  return secondary ? `${title} ${secondary}` : null;
 }
 
 export function sharesArtist(wanted: string, got: string): boolean {
@@ -207,6 +239,12 @@ export function score(candidate: MatchCandidate, target: MatchTarget): number | 
   const effectiveVersions = union(got.versions, intersect(albumMarks, NOVOCAL_TAKES), intersect(albumMarks, wanted.versions));
   if (!sameSet(wanted.versions, effectiveVersions)) return null;
 
+  const wantedLanguages = asideLanguages(target.title, target.album ?? null);
+  const gotLanguages = asideLanguages(candidate.title, candidate.album);
+  if (wantedLanguages.size > 0 && gotLanguages.size > 0 && intersect(wantedLanguages, gotLanguages).size === 0) {
+    return null;
+  }
+
   const creditedArtist = artistScore(target.artist ?? '', candidate.artist);
   const duration = durationScore(target.durationSec ?? null, positive(candidate.durationSec), creditedArtist !== null);
   if (duration === null) return null;
@@ -216,7 +254,13 @@ export function score(candidate: MatchCandidate, target: MatchTarget): number | 
   if (artist === null) return null;
   const explicit = explicitScore(target.isExplicit ?? null, candidate.explicit ?? null);
   if (explicit === null) return null;
-  return BASE + artist + duration + albumScore(target.album ?? null, candidate.album) + explicit + contextScore(wanted, got);
+  const language =
+    wantedLanguages.size > 0 && intersect(wantedLanguages, gotLanguages).size > 0
+      ? LANGUAGE_EXACT
+      : wantedLanguages.size === 0 && gotLanguages.size > 0
+        ? -LANGUAGE_UNASKED_PENALTY
+        : 0;
+  return BASE + artist + duration + albumScore(target.album ?? null, candidate.album) + explicit + language + contextScore(wanted, got);
 }
 
 export function matches(candidate: MatchCandidate, title: string, artist: string, durationSec: number | null = null): boolean {
@@ -483,15 +527,17 @@ function artistScore(wanted: string, got: string): number | null {
   const want = artistNames(wanted);
   const have = artistNames(got);
   if (!want.length || !have.length) return 0;
-  if (!sharesArtist(wanted, got)) return null;
+  const matched = want.filter((w) => have.some((h) => sameArtist(w, h))).length;
+  if (matched === 0) return null;
   const key = (names: string[][]) => names.map((n) => n.join(' ')).sort().join('|');
-  return key(want) === key(have) ? ARTIST_EXACT : ARTIST_SHARED;
+  if (key(want) === key(have)) return ARTIST_EXACT;
+  return ARTIST_SHARED + Math.min(matched - 1, 3) * ARTIST_EXTRA_SHARED;
 }
 
 /** The credited artists, each as its own list of words; a Set in Kotlin, de-duplicated here. */
 export function artistNames(value: string): string[][] {
   const seen = new Map<string, string[]>();
-  for (const name of foldLatin(normalize(value)).split(ARTIST_SEPARATORS)) {
+  for (const name of foldLatin(normalize(value)).replace(TOPIC_SUFFIX, '').split(ARTIST_SEPARATORS)) {
     const words = name.split(WORD_SPLIT).map(strip).filter((w) => [...w].length > 1);
     if (words.length) seen.set(words.join(' '), words);
   }
@@ -531,6 +577,46 @@ function explicitScore(wanted: boolean | null, got: boolean | null): number | nu
 
 export function albumVersionMarkers(album: string | null | undefined): Set<string> {
   return album?.trim() ? parseTitle(album).versions : new Set();
+}
+
+export function asideLanguages(title: string, album: string | null): Set<string> {
+  const found = new Set<string>();
+  const scanSegment = (segment: string) => {
+    for (const rawWord of segment.split(WORD_SPLIT)) {
+      const w = strip(foldLatin(rawWord));
+      if (LANGUAGE_WORDS.has(w)) found.add(w);
+    }
+  };
+  const scanAsides = (raw: string, scanTrailingWord: boolean) => {
+    if (!raw.trim()) return;
+    let text = normalize(raw);
+    for (let pass = 0; pass < BRACKET_PASSES; pass++) {
+      if (!BRACKETED_TEST.test(text)) continue;
+      text = text.replace(BRACKETED, (_, inner: string) => {
+        scanSegment(inner);
+        return ' ';
+      });
+    }
+    const open = text.search(/[([]/);
+    if (open >= 0) {
+      scanSegment(text.slice(open));
+      text = text.slice(0, open);
+    }
+    for (let pass = 0; pass < DASH_PASSES; pass++) {
+      const dash = DASH.exec(text);
+      if (!dash) continue;
+      scanSegment(text.slice(dash.index + dash[0].length));
+      text = text.slice(0, dash.index);
+    }
+    if (scanTrailingWord) {
+      const words = text.split(WORD_SPLIT).map((w) => strip(foldLatin(w))).filter(Boolean);
+      const lastWord = words.at(-1);
+      if (lastWord && LANGUAGE_WORDS.has(lastWord)) found.add(lastWord);
+    }
+  };
+  scanAsides(title, false);
+  if (album?.trim()) scanAsides(album, true);
+  return found;
 }
 
 function albumKey(value: string | null | undefined): string | null {

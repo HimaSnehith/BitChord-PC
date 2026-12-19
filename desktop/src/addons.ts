@@ -12,6 +12,7 @@ import {
   type BridgeRequest,
   type BridgeResponse,
 } from '@bitchord/shared/bridge';
+import { notifyMonochromeUnauthorized, prepareMonochromeRequest } from './monochrome';
 
 /**
  * Addons on the desktop app (AddonClient.kt and AddonAuth.kt on Android).
@@ -97,6 +98,7 @@ interface Sealed {
 
 interface Stored {
   sources?: Sealed;
+  monochrome?: Sealed;
   session?: { token: string; expiresAt: number; key: Sealed };
   clockOffset?: number;
 }
@@ -144,6 +146,14 @@ let refusal: Refusal | null = null;
 let clockOffsetMs = 0;
 let attesting: Promise<Session> | null = null;
 const proofs = new Map<string, { madeAt: number; header: string }>();
+
+export function readMonochromeData(): string | null {
+  return unseal(readStore().monochrome);
+}
+
+export function writeMonochromeData(text: string): void {
+  writeStore({ monochrome: seal(text) });
+}
 
 /** Restores the last token, so a restart doesn't cost a fresh check-in. */
 function restoreSession(): void {
@@ -350,6 +360,7 @@ async function addonFetch(params: AddonFetchParams): Promise<AddonFetchResult> {
   let rejected: string | null = null;
   for (;;) {
     const headers: Record<string, string> = { Accept: 'application/json', 'User-Agent': USER_AGENT(), ...(params.headers ?? {}) };
+    const prepared = prepareMonochromeRequest(url.toString(), headers);
     let sentToken: string | null = null;
     if (auth) {
       Object.assign(headers, await authHeaders(url, rejected));
@@ -357,7 +368,7 @@ async function addonFetch(params: AddonFetchParams): Promise<AddonFetchResult> {
     }
     let response: Response;
     try {
-      response = await net.fetch(url.toString(), {
+      response = await net.fetch(prepared.url, {
         method: params.method ?? 'GET',
         headers,
         credentials: 'omit',
@@ -379,9 +390,52 @@ async function addonFetch(params: AddonFetchParams): Promise<AddonFetchResult> {
       authRetries++;
       continue;
     }
+    if (response.status === 401 && prepared.protectedHost) {
+      notifyMonochromeUnauthorized(prepared.url);
+    }
     const out: Record<string, string> = {};
     response.headers.forEach((value, key) => (out[key] = value));
-    return { status: response.status, headers: out, body: await response.text(), bodyEncoding: 'text', url: response.url || url.toString(), authed: auth };
+    const wantsBase64 = params.responseEncoding === 'base64';
+    let body: string;
+    if (wantsBase64) {
+      const ct = (out['content-type'] ?? '').toLowerCase();
+      const maxBytes = ct.includes('json') ? 2 * 1024 * 1024 : 4096;
+      const reader = response.body?.getReader();
+      if (!reader) {
+        body = '';
+      } else {
+        const chunks: Uint8Array[] = [];
+        let total = 0;
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            const take = Math.min(value.byteLength, maxBytes - total);
+            if (take > 0) {
+              chunks.push(take === value.byteLength ? value : value.subarray(0, take));
+              total += take;
+            }
+            if (total >= maxBytes) {
+              await reader.cancel().catch(() => {});
+              break;
+            }
+          }
+        } finally {
+          reader.releaseLock();
+        }
+        body = Buffer.concat(chunks.map((c) => Buffer.from(c))).toString('base64');
+      }
+    } else {
+      body = await response.text();
+    }
+    return {
+      status: response.status,
+      headers: out,
+      body,
+      bodyEncoding: wantsBase64 ? 'base64' : 'text',
+      url: response.url || prepared.url,
+      authed: auth,
+    };
   }
 }
 
@@ -466,21 +520,46 @@ export function serveAddonMedia(pageOrigin: string): void {
       const value = request.headers.get(name);
       if (value) headers[name] = value;
     }
-    try {
-      const upstream = await net.fetch(target, { method: request.method, headers, credentials: 'omit', bypassCustomProtocolHandlers: true });
-      const out = new Headers();
-      // net.fetch hands back the body decoded, so a compressed answer's length no longer applies.
-      const decoded = upstream.headers.has('content-encoding');
-      upstream.headers.forEach((value, key) => {
-        if (/^(set-cookie|access-control-|content-encoding$|transfer-encoding$)/i.test(key)) return;
-        if (decoded && /^content-length$/i.test(key)) return;
-        out.set(key, value);
-      });
-      for (const [key, value] of Object.entries(cors)) out.set(key, value);
-      return new Response(request.method === 'HEAD' ? null : upstream.body, { status: upstream.status, statusText: upstream.statusText, headers: out });
-    } catch (error) {
-      console.warn(`BitChord: addon media fetch failed for ${source.host}`, error);
-      return new Response(null, { status: 502, headers: cors });
+    const prepared = prepareMonochromeRequest(target, headers);
+    const maxRetries = 2;
+    for (let attempt = 0; ; attempt++) {
+      if (attempt > 0) {
+        await new Promise((r) => setTimeout(r, attempt === 1 ? 250 : 600));
+      }
+      try {
+        const upstream = await net.fetch(prepared.url, {
+          method: request.method,
+          headers,
+          credentials: 'omit',
+          bypassCustomProtocolHandlers: true,
+        });
+        if (upstream.status === 401 && prepared.protectedHost) {
+          notifyMonochromeUnauthorized(prepared.url);
+        }
+        const retryable = upstream.status === 429 || upstream.status === 502 || upstream.status === 503 || upstream.status === 504;
+        if (retryable && attempt < maxRetries) {
+          await upstream.body?.cancel().catch(() => {});
+          continue;
+        }
+        const out = new Headers();
+        // net.fetch hands back the body decoded, so a compressed answer's length no longer applies.
+        const decoded = upstream.headers.has('content-encoding');
+        upstream.headers.forEach((value, key) => {
+          if (/^(set-cookie|access-control-|content-encoding$|transfer-encoding$)/i.test(key)) return;
+          if (decoded && /^content-length$/i.test(key)) return;
+          out.set(key, value);
+        });
+        for (const [key, value] of Object.entries(cors)) out.set(key, value);
+        return new Response(request.method === 'HEAD' ? null : upstream.body, {
+          status: upstream.status,
+          statusText: upstream.statusText,
+          headers: out,
+        });
+      } catch (error) {
+        if (attempt < maxRetries) continue;
+        console.warn(`BitChord: addon media fetch failed for ${source.host}`, error);
+        return new Response(null, { status: 502, headers: cors });
+      }
     }
   });
 }

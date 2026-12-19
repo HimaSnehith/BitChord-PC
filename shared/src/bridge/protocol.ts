@@ -161,6 +161,8 @@ export interface DiscordNowPlaying {
 /** An addon request (desktop only). `auth` sends BitChord's token and proof (addon auth). */
 export interface AddonFetchParams extends HttpRequest {
   auth?: boolean;
+  /** Return raw binary bytes as base64 (for audio header probes). Defaults to `'text'`. */
+  responseEncoding?: 'text' | 'base64';
 }
 
 /** The addon's answer; `authed` is whether it went with credentials (it may have asked for them with a 401). */
@@ -180,11 +182,24 @@ export interface AddonAuthState {
   problem: string | null;
 }
 
+export type MonochromeSessionStatus = 'unverified' | 'verifying' | 'verified' | 'expired';
+
+/** Turnstile session & active endpoint state held by Electron for monochrome.st addons. */
+export interface MonochromeSessionState {
+  status: MonochromeSessionStatus;
+  expiresAt: number | null;
+  apiEndpoint: string;
+  challengeUrl: string;
+  endpoints: string[];
+  lastError: string | null;
+}
+
 /** Pushed by the extension over the event channel (`Bridge.subscribe`). */
 export type BridgeEvent =
   | { event: 'yt.authState'; data: YtAuthState }
   | { event: 'spotify.authState'; data: SpotifyAuthState }
-  | { event: 'discord.state'; data: DiscordState };
+  | { event: 'discord.state'; data: DiscordState }
+  | { event: 'monochrome.sessionState'; data: MonochromeSessionState };
 
 /** A signed-in request is the same exchange with `auth` set; the extension adds the session. */
 export interface YtFetchParams extends HttpRequest {
@@ -225,6 +240,11 @@ export interface BridgeMethods {
   /** The configured addons, kept encrypted by the app (their URLs can hold private tokens). */
   'addon.loadSources': { params: Record<string, never>; result: { sources: unknown[] | null } };
   'addon.saveSources': { params: { sources: unknown[] }; result: Record<string, never> };
+  /** Monochrome v2 session state, interactive Cloudflare verification, clear & endpoint discovery. */
+  'monochrome.sessionState': { params: Record<string, never>; result: MonochromeSessionState };
+  'monochrome.verify': { params: { interactive?: boolean }; result: MonochromeSessionState };
+  'monochrome.clearSession': { params: Record<string, never>; result: MonochromeSessionState };
+  'monochrome.refreshEndpoints': { params: Record<string, never>; result: MonochromeSessionState };
   /** A lyric provider the page can't reach itself; refused with `permission` until its host is granted. */
   'lyrics.fetch': { params: HttpRequest; result: HttpResponse };
   /** Which of these lyric origins the user has granted. */

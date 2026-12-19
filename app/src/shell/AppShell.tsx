@@ -1,4 +1,4 @@
-﻿import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { resumeSession } from '@/party/listenTogether';
 import { startPartySync } from '@/party/partySync';
 import { startConnect } from '@/connect/session';
@@ -8,6 +8,8 @@ import { startLivePresence } from '@/playback/livePresence';
 import { Outlet, useNavigate } from 'react-router';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { config } from '@/config';
+import { checkMonochromeAtLaunch } from '@/addons/monochromeSession';
+import { ensureAddonsLoaded, useAddons } from '@/addons/store';
 import { useExtension } from '@/extension/useExtension';
 import { isMobileBrowser } from '@/lib/platform';
 import { useUi } from '@/state/ui';
@@ -63,6 +65,10 @@ export function AppShell() {
   useEffect(() => startConnect(), []);
   // Desktop app: persist & restore last played track + timestamp (local or YouTube account).
   useDesktopPlaybackSync(navigate);
+  // Desktop app: prompt for Monochrome verification at launch if an enabled monochrome.st addon needs a session.
+  useEffect(() => {
+    if (config.desktop) void checkMonochromeAtLaunch(ensureAddonsLoaded, () => useAddons.getState().sources);
+  }, []);
   const extension = useExtension();
   const bannerDismissed = useUi((s) => s.installBannerDismissed);
   const dismissBanner = useUi((s) => s.dismissInstallBanner);

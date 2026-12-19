@@ -707,7 +707,10 @@ export class YouTubeEngine {
       trackLog.d(`${late.sourceName}'s ${summary(late.format)} ${why}; asking the others`, videoId);
       exclude = late.configId;
     }
-    const fresh = await addonStreamFor({ ...targetOf(meta), durationSec }, signal, { exclude });
+    const fresh = await addonStreamFor({ ...targetOf(meta), durationSec }, signal, {
+      exclude,
+      requireSharedArtist: false,
+    });
     if (signal.aborted) return null;
     if (!fresh) {
       trackLog.d(`no better copy of '${meta.title}' on the addons`, videoId);
@@ -1082,26 +1085,49 @@ export class YouTubeEngine {
     const resumeAt = this.audio.currentTime;
     const wasPlaying = !this.audio.paused;
     const picked = isAddonKey(playing.key);
-    if (picked && playing.retried) {
+    if (playing.retried) {
       this.addonPlaying = null;
-      void this.stop();
-      this.onFatal(playing.key, describe(error), false);
+      if (picked) {
+        void this.stop();
+        this.onFatal(playing.key, describe(error), false);
+      } else {
+        refuseUpgrades(playing.key);
+        this.resumeOnYouTube(playing.key, playing.meta, resumeAt, wasPlaying);
+      }
       return;
     }
-    this.addonPlaying = picked ? { ...playing, retried: true } : null;
-    // A substitute that broke isn't offered again this launch (refuseUpgrades).
-    if (!picked) refuseUpgrades(playing.key);
+    this.addonPlaying = { ...playing, retried: true };
+    clearAddonLookups();
     const reload: Promise<LoadedTrack> = picked
       ? streamForKey(playing.key, { fresh: true }).then(async (resolved) => {
           if (!resolved) throw new UnplayableError('The addon has no stream for this track');
           const generation = ++this.generation;
           return this.startAddonStream(await this.ensurePlayer(), playing.key, resolved, playing.meta, resumeAt, wasPlaying, generation);
         })
-      : this.load(playing.key, { startSec: resumeAt, autoplay: wasPlaying, meta: playing.meta, youtubeOnly: true });
+      : (async () => {
+          if (playing.meta) {
+            const dur = this.durationSec();
+            const durationSec = targetDuration(playing.meta.durationSec, dur > 0 ? Math.round(dur) : null);
+            const fresh = await addonStreamFor({ ...targetOf(playing.meta), durationSec }, undefined, {
+              requireSharedArtist: false,
+            });
+            if (fresh) {
+              const generation = ++this.generation;
+              return this.startAddonStream(await this.ensurePlayer(), playing.key, fresh, playing.meta, resumeAt, wasPlaying, generation);
+            }
+          }
+          refuseUpgrades(playing.key);
+          return this.load(playing.key, { startSec: resumeAt, autoplay: wasPlaying, meta: playing.meta, youtubeOnly: true });
+        })();
     reload
       .then((track) => this.onRecovered(track))
       .catch((failure: unknown) => {
         if (failure instanceof SupersededError) return;
+        if (!picked) {
+          refuseUpgrades(playing.key);
+          this.resumeOnYouTube(playing.key, playing.meta, resumeAt, wasPlaying);
+          return;
+        }
         void this.stop();
         this.onFatal(playing.key, describe(failure), failure instanceof UnplayableError);
       });

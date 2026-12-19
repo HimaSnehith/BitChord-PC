@@ -7,6 +7,7 @@ import { join, normalize, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { errorResponse, isBridgeRequest, type BridgeEvent, type Capability } from '@bitchord/shared/bridge';
 import { handleAddonRequest, isAddonRequest, mediaScheme, serveAddonMedia } from './addons';
+import { handleMonochromeRequest, initMonochrome, isMonochromeRequest, monochromeScheme } from './monochrome';
 import * as discord from '../../extension/lib/discord';
 import { createCookieWatcher, createDispatcher } from '../../extension/lib/dispatch';
 import { LYRIC_ORIGINS } from '../../extension/lib/lyricHosts';
@@ -64,6 +65,8 @@ protocol.registerSchemesAsPrivileged([
   },
   // Addon audio, fetched without an Origin (addons.ts).
   mediaScheme,
+  // Locked Monochrome Turnstile challenge wrapper origin (monochrome.ts).
+  monochromeScheme,
   {
     scheme: COVER_SCHEME,
     privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true },
@@ -218,10 +221,17 @@ function fromPage(event: { sender: Electron.WebContents; senderFrame?: Electron.
 }
 
 function serveBridge(): void {
+  initMonochrome(broadcast);
+
   ipcMain.handle('bitchord-bridge:call', async (event, message: unknown) => {
     if (!isBridgeRequest(message)) return null;
     if (!fromPage(event)) return errorResponse(message.id, 'forbidden', 'Only the BitChord page may use the bridge.');
-    return (isAddonRequest(message) ? handleAddonRequest(message) : dispatch(message)).catch((error: unknown) => errorResponse(message.id, 'internal', String(error)));
+    const handler = isAddonRequest(message)
+      ? handleAddonRequest(message)
+      : isMonochromeRequest(message)
+        ? handleMonochromeRequest(message, () => mainWindow)
+        : dispatch(message);
+    return handler.catch((error: unknown) => errorResponse(message.id, 'internal', String(error)));
   });
 
   const onCookie = createCookieWatcher(broadcast);

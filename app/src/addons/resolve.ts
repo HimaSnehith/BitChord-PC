@@ -1,8 +1,9 @@
-import { queries, ranked, sharesArtist, withinSeconds, type MatchTarget } from '@/data/match/trackMatcher';
+import { queries, ranked, secondaryArtistQuery, sharesArtist, withinSeconds, type MatchTarget } from '@/data/match/trackMatcher';
 import { trackLog } from '@/playback/trackLog';
 import { AddonNotFound } from './client';
 import { formatOf, isBetter, isLossless, qualityTier, statesNothingLossy, summary, unplayable, type StreamFormat } from './format';
 import type { AddonStream, AddonTrack } from './models';
+import { isMonochromeUrl } from './monochromeSession';
 import { activeAddons, addonById, addonName, clientFor, ensureAddonsLoaded, lengthSlackSec, recordPolicy, useAddons, type AddonConfig } from './store';
 
 /**
@@ -30,6 +31,7 @@ export interface ResolvedAddonStream {
 
 /** Search rows asked for per query (MATCH_CANDIDATES), rows opened per source (STREAM_ATTEMPTS). */
 const MATCH_CANDIDATES = 15;
+const MONOCHROME_CANDIDATES = 40;
 const STREAM_ATTEMPTS = 3;
 /** Runtimes this close are one recording (SAME_RECORDING_SEC). */
 const SAME_RECORDING_SEC = 3;
@@ -60,8 +62,9 @@ function remember(configId: string, row: AddonTrack) {
 
 // ── Opening a stream ───────────────────────────────────────────────────────────
 
-/** A URL the player may open: http(s), and not the doubled origin some backends hand out. */
+/** A URL the player may open: http(s) or assembled `data:application/dash+xml`, not doubled-origin URLs. */
 function malformed(url: string): boolean {
+  if (url.startsWith('data:application/dash+xml')) return false;
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -177,13 +180,19 @@ async function matchAndStream(
   source: AddonConfig,
   target: MatchTarget,
   signal?: AbortSignal,
-  opts: { forDownload?: boolean; requireLossless?: boolean } = {},
+  opts: { forDownload?: boolean; requireLossless?: boolean; requireSharedArtist?: boolean } = {},
 ): Promise<ResolvedAddonStream | null> {
   const client = clientFor(source);
   const name = addonName(source);
   // Refreshes the stored policy (auth, quality choices) from the cached manifest, as the phone does per request.
   void client.manifest().then((m) => recordPolicy(source.id, m), () => {});
-  for (const query of queries(target)) {
+  const candidateCap = source.kind === 'monochrome' || isMonochromeUrl(source.baseUrl) ? MONOCHROME_CANDIDATES : MATCH_CANDIDATES;
+  const searchQueries = [...queries(target)];
+  const secondary = secondaryArtistQuery(target);
+  if (secondary && !searchQueries.includes(secondary)) searchQueries.push(secondary);
+
+  let bestFloor: ResolvedAddonStream | null = null;
+  for (const query of searchQueries) {
     if (signal?.aborted) return null;
     let found: AddonTrack[];
     try {
@@ -192,10 +201,12 @@ async function matchAndStream(
       trackLog.w(`${name}: search failed: ${describe(error)}`);
       return null;
     }
-    const usable = found.filter((r) => r.id && r.title).slice(0, MATCH_CANDIDATES);
+    const usable = found.filter((r) => r.id && r.title).slice(0, candidateCap);
     usable.forEach((row) => remember(source.id, row));
     let matches = ranked(usable.map((row) => ({ ...candidate(row), row })), target).map((m) => m.row);
-    if (target.artist) matches = matches.filter((m) => sharesArtist(target.artist!, m.artist));
+    if (opts.requireSharedArtist !== false && target.artist) {
+      matches = matches.filter((m) => sharesArtist(target.artist!, m.artist));
+    }
     // The bar for standing in for one recording: the same runtime, to the second or so.
     const strict = target.durationSec != null;
     const slack = lengthSlackSec();
@@ -208,7 +219,6 @@ async function matchAndStream(
     }
     if (!matches.length) continue;
 
-    let floor: ResolvedAddonStream | null = null;
     for (const match of preferred(matches, target, strict ? Math.max(SAME_RECORDING_SEC, slack) : SAME_RECORDING_SEC).slice(0, STREAM_ATTEMPTS)) {
       if (signal?.aborted) return null;
       const stream = await streamOf(source, match.id);
@@ -221,11 +231,10 @@ async function matchAndStream(
         return stream;
       }
       trackLog.d(`${name} offered ${summary(served)} for '${match.title}'; looking further`);
-      if (!floor || isBetter(served, floor.format)) floor = { ...stream, belowRequest: true };
+      if (!bestFloor || isBetter(served, bestFloor.format)) bestFloor = { ...stream, belowRequest: true };
     }
-    return floor;
   }
-  return null;
+  return bestFloor;
 }
 
 /**
@@ -243,7 +252,8 @@ export async function addonStreamFor(
     exclude = null,
     forDownload = false,
     requireLossless = false,
-  }: { exclude?: string | null; forDownload?: boolean; requireLossless?: boolean } = {},
+    requireSharedArtist = true,
+  }: { exclude?: string | null; forDownload?: boolean; requireLossless?: boolean; requireSharedArtist?: boolean } = {},
 ): Promise<ResolvedAddonStream | null> {
   await ensureAddonsLoaded();
   if (!useAddons.getState().playFromAddons || !target.title.trim() || target.isVideo) return null;
@@ -254,7 +264,9 @@ export async function addonStreamFor(
     sources = sources.filter((_, i) => allowed[i]);
   }
   if (!sources.length) return null;
-  const runs = sources.map((source) => matchAndStream(source, target, signal, { forDownload, requireLossless }).catch(() => null));
+  const runs = sources.map((source) =>
+    matchAndStream(source, target, signal, { forDownload, requireLossless, requireSharedArtist }).catch(() => null),
+  );
   const answers: (ResolvedAddonStream | null | undefined)[] = sources.map(() => undefined);
   return new Promise((resolve) => {
     const settle = () => {

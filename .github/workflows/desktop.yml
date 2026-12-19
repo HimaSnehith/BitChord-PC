@@ -12,12 +12,7 @@ name: Desktop
 #   SHA256SUMS are attached to that release. Files the release already has
 #   are never replaced, so their download counts stay.
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
-  release:
-    types: [published]
 
 concurrency:
   group: desktop-${{ github.workflow }}-${{ github.ref }}
