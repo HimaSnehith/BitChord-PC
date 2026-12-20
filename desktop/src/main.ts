@@ -83,6 +83,7 @@ protocol.registerSchemesAsPrivileged([
 
 // Sites see Chrome; Google's sign-in windows keep Electron's own agent (windows.ts).
 app.userAgentFallback = chromeUserAgent();
+if (process.platform === 'win32') app.setAppUserModelId('in.bitchord.desktop');
 
 // A music player works while it's behind other windows or in the tray. Left
 // to itself, Chromium treats a window that isn't in front as backgrounded and

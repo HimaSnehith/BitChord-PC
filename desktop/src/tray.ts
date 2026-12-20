@@ -505,7 +505,11 @@ function buildTray(getWindow: () => BrowserWindow | null, create: () => void): T
   const icon = new Tray(trayImage());
   tray = icon;
   refreshTrayMenu();
-  ensureTrayPopup();
+  // Defer warming the secondary tray popup renderer so main window startup finishes first.
+  const warmup = setTimeout(() => {
+    if (tray && !quitting) ensureTrayPopup();
+  }, 2500);
+  warmup.unref?.();
 
   // Left click restores BitChord on Windows/Linux (or toggles the glass menu on macOS);
   // right click always opens the custom BitChord glass tray menu.

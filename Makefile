@@ -55,6 +55,6 @@ portable: build
 	$(WITH_ENV); Set-Location desktop; .\node_modules\.bin\electron-builder.cmd --win portable --x64 --publish never; if ($$LASTEXITCODE -ne 0) { exit $$LASTEXITCODE }
 
 install-app: installer
-	$$exe = Get-ChildItem "desktop\release\BitChord-*-win-x64.exe" | Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty FullName; if (-not $$exe) { Write-Error "No built NSIS installer found"; exit 1 }; Write-Host "Launching native Windows installer: $$exe"; Start-Process -FilePath $$exe -Wait
+	$$exe = Get-ChildItem "desktop\release\BitChord-*-win-x64.exe" | Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty FullName; if (-not $$exe) { Write-Error "No built NSIS installer found"; exit 1 }; $$dstDir = Join-Path $$env:LOCALAPPDATA "Programs\BitChord"; $$oldPortable = Join-Path $$dstDir "BitChord.exe"; $$uninstaller = Join-Path $$dstDir "Uninstall BitChord.exe"; if ((Test-Path $$oldPortable) -and -not (Test-Path $$uninstaller)) { Remove-Item -Force $$oldPortable -ErrorAction SilentlyContinue }; Write-Host "Launching native Windows installer: $$exe"; Start-Process -FilePath $$exe -Wait
 
 verify: check build
