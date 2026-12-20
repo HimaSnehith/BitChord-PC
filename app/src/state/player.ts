@@ -84,8 +84,10 @@ interface Settings {
   crossfadeSec: number;
   /** AutoMix: beat-matched, phrase-aligned DJ blends between tracks (playback/automix). Overrides crossfadeSec. */
   automix: boolean;
-  /** AutoMix's blend length, in bars: a maximum, shortened for weak beat grids. */
+  /** AutoMix's blend length, in bars: a maximum, shortened for weak beat grids and short songs. */
   automixBars: number;
+  /** AutoMix also mixes two songs in a row from one album; off, they join gapless as the album runs. */
+  automixSameAlbum: boolean;
   /** Stats for nerds: the stream's codec, bitrate and sample rate, and what Automix is doing, under the artist. */
   showNerdStats: boolean;
   /** Play a music video as its catalogue song (the phone's "Prefer music-only version"). */
@@ -153,6 +155,7 @@ interface PlayerState extends Settings {
   setCrossfade: (seconds: number) => void;
   setAutomix: (on: boolean) => void;
   setAutomixBars: (bars: number) => void;
+  setAutomixSameAlbum: (on: boolean) => void;
   setShowNerdStats: (on: boolean) => void;
   setPreferMusicOnly: (on: boolean) => void;
   setSyncSong: (on: boolean) => void;
@@ -170,6 +173,7 @@ const DEFAULT_SETTINGS: Settings = {
   crossfadeSec: 0,
   automix: false,
   automixBars: 16,
+  automixSameAlbum: false,
   showNerdStats: false,
   preferMusicOnly: false,
   syncSong: true,
@@ -177,18 +181,20 @@ const DEFAULT_SETTINGS: Settings = {
 
 function loadSettings(): Settings {
   try {
-    return { ...DEFAULT_SETTINGS, ...(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') as Partial<Settings>) };
+    const saved = { ...DEFAULT_SETTINGS, ...(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') as Partial<Settings>) };
+    // No blend runs past 20 s now, so the old 32-bar choice is 16.
+    return { ...saved, automixBars: Math.min(saved.automixBars, 16) };
   } catch {
     return DEFAULT_SETTINGS;
   }
 }
 
 function saveSettings(state: Settings) {
-  const { shuffle, repeat, autoplay, volume, muted, crossfadeSec, automix, automixBars, showNerdStats, preferMusicOnly, syncSong } =
+  const { shuffle, repeat, autoplay, volume, muted, crossfadeSec, automix, automixBars, automixSameAlbum, showNerdStats, preferMusicOnly, syncSong } =
     state;
   localStorage.setItem(
     SETTINGS_KEY,
-    JSON.stringify({ shuffle, repeat, autoplay, volume, muted, crossfadeSec, automix, automixBars, showNerdStats, preferMusicOnly, syncSong }),
+    JSON.stringify({ shuffle, repeat, autoplay, volume, muted, crossfadeSec, automix, automixBars, automixSameAlbum, showNerdStats, preferMusicOnly, syncSong }),
   );
 }
 
@@ -254,22 +260,13 @@ export function revertToOriginal(): boolean {
   return decks?.[active]?.engine.revertToOriginal() ?? false;
 }
 
-/**
- * Where the song in front is, in seconds, and whether it's moving. Its
- * element, except while a loop mix plays it from a deck: then the mix's own
- * beat clock, which loops and follows the tempo ramp (the element is paused
- * underneath). The lyrics and the seek bars read this.
- */
+/** Where the song in front is, in seconds, and whether it's moving. The lyrics and the seek bars read this. */
 export function getPlayhead(): { sec: number; paused: boolean } | null {
   const r = remote();
   if (r) return r.playhead();
   const front = decks?.[active] ?? null;
   const audio = front?.audio ?? null;
-  const { mixing, nowPlaying } = usePlayer.getState();
-  if (mixing && graph && nowPlaying) {
-    const sec = graph.dj.mixPlayhead(nowPlaying.videoId);
-    if (sec !== null) return { sec, paused: false };
-  }
+  const { nowPlaying } = usePlayer.getState();
   if (front?.engine.isExclusiveActive() && (!prefetching || prefetching.startPlay)) {
     return { sec: front.engine.currentTimeSec(), paused: front.engine.isPaused() };
   }
@@ -436,7 +433,6 @@ export function setStopAfterTrack(callback: (() => void) | null): void {
 export function pauseForSleep(): void {
   const { status } = usePlayer.getState();
   const audio = getAudio();
-  if (graph?.dj.loopMixing) cancelCrossfade();
   if (prefetching) prefetching.startPlay = false;
   if (status === 'playing' || status === 'buffering' || (audio && !audio.paused)) usePlayer.getState().togglePlay();
   else if (status === 'loading') usePlayer.setState({ status: 'paused' });
@@ -480,12 +476,6 @@ let graph: AutomixGraph | null = null;
 let graphPromise: Promise<AutomixGraph | null> | null = null;
 /** The track AutoMix loaded on the back deck, for the handoff. */
 let mixLoaded: { videoId: string; track: LoadedTrack } | null = null;
-/**
- * A loop mix is running: the decks carry the sound and both elements are
- * paused or started by the mix, so their pause, waiting and ended events
- * aren't the user's and mustn't move the player.
- */
-let holding = false;
 
 /** Builds the Web Audio graph and the mix loop over the decks, once. */
 function ensureAutomix(): Promise<AutomixGraph | null> {
@@ -547,11 +537,6 @@ function ensureAutomix(): Promise<AutomixGraph | null> {
           }
         },
         handoff: automixHandoff,
-        sungSpans,
-        hold: (on) => {
-          holding = on;
-          usePlayer.setState(on ? { status: 'playing', mixing: true } : { mixing: false });
-        },
         finished: () => {
           const promoted = all[active]!;
           trace(`FINISHED: active=${active}`, `promoted ${audioState(promoted.audio)}`, `stopped ${audioState(all[1 - active]!.audio)}`);
@@ -576,40 +561,14 @@ function ensureAutomix(): Promise<AutomixGraph | null> {
 }
 
 function queued(entry: QueueEntry) {
-  return { videoId: entry.track.videoId, title: entry.track.title, artist: artistNames(entry.track) };
-}
-
-/** How long the loop mix waits for a song's lyrics before planning from the vocal mask alone. */
-const LYRICS_WAIT_MS = 8000;
-
-/**
- * Where a queued song is sung, from its synced lyrics (the same lookup, and
- * cache, as the lyrics panel). Null when it has no synced lyrics or they
- * don't arrive in time; the loop mix then falls back on the vocal mask.
- */
-async function sungSpans(videoId: string) {
-  const { queue } = usePlayer.getState();
-  const track = queue.find((e) => e.track.videoId === videoId)?.track;
-  if (!track) return null;
-  const [{ lookupLyrics }, { endMs, hasKnownEnd, isGap }, { sungSpansFromLines }] = await Promise.all([
-    import('@/lyrics/repository'),
-    import('@/lyrics/model'),
-    import('@/playback/automix'),
-  ]);
-  const found = await Promise.race([
-    lookupLyrics({
-      videoId,
-      title: track.title,
-      artist: artistNames(track),
-      durationMs: Math.round((track.durationSec ?? 0) * 1000),
-      album: track.album?.name ?? null,
-    }).catch(() => null),
-    new Promise<null>((r) => setTimeout(() => r(null), LYRICS_WAIT_MS)),
-  ]);
-  if (!found?.synced) return null;
-  return sungSpansFromLines(
-    found.lines.map((l) => ({ timeMs: l.timeMs, endMs: hasKnownEnd(l) ? endMs(l) : null, blank: isGap(l) })),
-  );
+  const album = entry.track.album;
+  return {
+    videoId: entry.track.videoId,
+    title: entry.track.title,
+    artist: artistNames(entry.track),
+    // A browse id names one album; a bare name only with its artist ("Greatest Hits" is everyone's).
+    albumId: album ? (album.id ?? `${album.name}::${artistNames(entry.track)}`) : null,
+  };
 }
 
 /** The blend's midpoint: the incoming track is the one playing now, as far as everything else knows. */
@@ -693,6 +652,7 @@ function syncAutomix() {
     if (!g || !current.automix || inParty() || (current.status !== 'playing' && current.status !== 'buffering')) return;
     void g.ctx.resume();
     g.dj.transitionBars = current.automixBars;
+    g.dj.mixSameAlbum = current.automixSameAlbum;
     g.dj.start();
   });
 }
@@ -1161,8 +1121,6 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
   togglePlay() {
     const r = remote();
     if (r) return r.togglePlay();
-    // A loop mix holds both elements paused: settle it onto a playing song first.
-    if (graph?.dj.loopMixing) cancelCrossfade();
     const front = decks?.[active] ?? null;
     const audio = front?.audio ?? null;
     const exclusive = front?.engine.isExclusiveActive() ?? false;
@@ -1235,6 +1193,7 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
     const limit = front.engine.durationSec();
     const clamped = Math.max(0, limit > 0 ? Math.min(seconds, limit) : seconds);
     front.engine.seekControl(clamped);
+    graph?.dj.noteSeek(clamped);
     updatePositionState();
     for (const listener of userSeekListeners) listener();
     intent();
@@ -1332,6 +1291,12 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
     set({ automixBars });
     saveSettings(get());
     if (graph) graph.dj.transitionBars = automixBars;
+  },
+
+  setAutomixSameAlbum(automixSameAlbum) {
+    set({ automixSameAlbum });
+    saveSettings(get());
+    if (graph) graph.dj.mixSameAlbum = automixSameAlbum;
   },
 
 
@@ -2407,7 +2372,7 @@ function bindExclusiveEvents() {
       }
       lastExclusiveEndedKey = null;
       const nextStatus: PlayerStatus = st.paused && !exclusiveMuteHold ? 'paused' : 'playing';
-      if (!holding && !prefetching && !front.engine.isLoading() && usePlayer.getState().status !== nextStatus) {
+      if (!prefetching && !front.engine.isLoading() && usePlayer.getState().status !== nextStatus) {
         usePlayer.setState({ status: nextStatus });
       }
       if ('mediaSession' in navigator) {
@@ -2470,7 +2435,7 @@ function bindElement(deck: Deck, n: number) {
   const element = deck.audio;
   const inFront = () => active === n;
   const set = (status: PlayerStatus) => {
-    if (!inFront() || holding || remote() || deck.engine.isExclusiveActive()) return;
+    if (!inFront() || remote() || deck.engine.isExclusiveActive()) return;
     if (prefetching && !prefetching.startPlay) return;
     if (usePlayer.getState().status === 'error' && status !== 'playing') return;
     usePlayer.setState({ status });
@@ -2485,7 +2450,7 @@ function bindElement(deck: Deck, n: number) {
   });
   element.addEventListener('waiting', () => set('buffering'));
   element.addEventListener('ended', () => {
-    if (!inFront() || holding || remote() || deck.engine.isExclusiveActive()) return;
+    if (!inFront() || remote() || deck.engine.isExclusiveActive()) return;
     handleFrontEnded();
   });
   element.addEventListener('timeupdate', () => {
@@ -2536,10 +2501,8 @@ function updateMediaSession(track: NowPlaying | null) {
   };
   const player = () => usePlayer.getState();
   // Through the store, so a party hears about them like any other press.
-  // A loop mix holds the elements paused while it plays: that's playing, for the keys.
   const sounding = () =>
-    graph?.dj.loopMixing ||
-    (decks?.[active]?.engine.isExclusiveActive() ? !decks[active]!.engine.isPaused() : getAudio()?.paused === false);
+    decks?.[active]?.engine.isExclusiveActive() ? !decks[active]!.engine.isPaused() : getAudio()?.paused === false;
   handle('play', () => !sounding() && player().togglePlay());
   handle('pause', () => sounding() && player().togglePlay());
   handle('seekto', (details) => {

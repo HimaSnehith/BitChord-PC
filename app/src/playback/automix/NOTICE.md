@@ -13,10 +13,10 @@ Universitat Pompeu Fabra) and **idb** (ISC, Jake Archibald).
 ## What is verbatim
 
 `analysis/energy.ts`, `analysis/camelot.ts`, `analysis/testtones.ts`,
-`analysis/essentia.d.ts`, `engine/timeline.ts`, `engine/eq.ts` and
-`engine/selector.ts` are AutoMix's files with only this attribution header
-added (plus `!` where BitChord's `noUncheckedIndexedAccess` needs one).
-`engine/transition-scheduler.ts` changes only how it reaches the AudioContext.
+`analysis/essentia.d.ts`, `engine/timeline.ts` and `engine/selector.ts` are
+AutoMix's files with only this attribution header added (plus `!` where
+BitChord's `noUncheckedIndexedAccess` needs one). `engine/eq.ts` is too, but
+its `param()` is public, for the style interpreter.
 
 ## What changed in the analysis, and why
 
@@ -65,29 +65,46 @@ lyrics, video, Listen Together and Media Session code all read. So:
 - `engine/autodj.ts` follows BitChord's queue for the next track and hands
   over at the blend's midpoint, as the phone does. Only the playing and the
   next song are analysed; until both are, nothing is planned or drawn, and
-  if they aren't ready in time the song plays to its end and crossfades
-  there. AutoMix's harmonic selector (`engine/selector.ts`) is kept but not
+  if they aren't ready in time the song crossfades into its end. Two songs
+  in a row from one album join gapless unless the user asks for a mix, and
+  a seek that leaves under 10 s, or lands just before the mix, joins gapless
+  too. AutoMix's harmonic selector (`engine/selector.ts`) is kept but not
   used: the user asked for only the next song to be analysed.
-- `engine/transition-scheduler.ts` adds the phone's DJ_FILTER for a pair
-  that can't be beatmatched (no incoming grid, or tempos too far apart:
-  the next song slowed past 10% or sped up past 25%): phrase-aligned on the outgoing beat, a rising high-pass out, an
-  opening low-pass in, the bass handed over at the midpoint. The plain
-  crossfade is left for an outgoing song with no grid at its end. The
-  outgoing deck is never rate-nudged; the incoming one follows its actual
-  position.
+- `engine/transition-scheduler.ts` is now only the clock side: it asks the
+  planner for a plan and puts it on the decks. The outgoing deck is never
+  rate-nudged; the incoming one follows its actual position.
+
+## The planner (BitChord)
+
+AutoMix scheduled one kind of blend. BitChord plans each mix in three steps,
+all pure and tested (`engine/planner.test.ts`):
+
+- **`engine/planner.ts`** reads the pair from both analyses: whether the
+  grids are usable and the tempi stretchable (the next song slowed at most
+  10% or sped up at most 25%), whether the keys clash on the Camelot wheel,
+  whether both songs are sung where they would meet (the open-unmix vocal
+  mask), whether either has too loose a pulse for a groove mix (Beat This!'s
+  confidence), how much room is left before the outgoing song's audible end.
+  It then times the chosen style: no blend runs past 20 s or a quarter of the
+  song; exits and entries are tried a phrase or two around their natural
+  points and scored on matching energy and on keeping two vocals apart.
+- **`engine/strategy.ts`** picks the style: strategies are tried in order
+  (groove, groove with a clash, phrase, soft), each with weighted candidate
+  styles; a tie is broken by a hash of the pair, so a pair always mixes the
+  same way. A style whose bars don't fit is swapped for a shorter one, and
+  under 1.5 s of room there is no mix, only a gapless join.
+- **`engine/styles.ts`** holds the styles as data: keyframed lanes for gain,
+  the three EQ bands, the high- and low-pass and an echo send, on each deck,
+  played by one interpreter. `engine/deck.ts` adds the beat-length echo
+  (returned after the deck's gain, so it rings on once the deck is out).
+- `analysis/audible.ts` measures where each song's sound starts and ends
+  (-45 dB under its peak), so no mix blends silence. It is optional on an
+  analysis; ones made before it plan from the song's whole length.
+
+The loop mix (AutoMix's signalsmith-stretch decks looping instrumental bars
+under a tempo ramp) was removed, and `signalsmith-stretch` with it.
 - `analysis/models.ts` ports the phone's Beat This! and open-unmix front
   ends and runs them with onnxruntime-web. Beat This! uses a fresh export of
   the official final0 checkpoint (`public/models/beat_this_final0_q8.onnx`,
   MIT weights); the phone's `beat_this_int8.onnx` finds no beats.
 - `db.ts` caches analyses in IndexedDB by YouTube video id.
-
-## The loop mix (BitChord)
-
-`engine/loopDeck.ts` is AutoMix's signalsmith-stretch deck again, playing a
-decoded region of a song, and `engine/loopMix.ts` plans and schedules a DJ
-loop mix on two of them:
-- instrumental 4-bar loops picked with the open-unmix vocal mask;
-- a master tempo ramped beat by beat between any two BPMs;
-- handovers to and from the player's `<audio>` elements.
-
-`engine/stretch-types.d.ts` is AutoMix's type file, verbatim.

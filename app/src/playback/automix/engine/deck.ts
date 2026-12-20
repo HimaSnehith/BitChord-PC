@@ -40,6 +40,8 @@ const MAX_QUIET_NUDGE = 0.1;
 /** Seconds of error corrected per second of playback. */
 const SERVO_GAIN = 0.8;
 const SERVO_MS = 40;
+/** How much of each repeat comes back: about six audible repeats. */
+const ECHO_FEEDBACK = 0.45;
 
 /**
  * One DJ deck: <audio> -> 3-band EQ -> gain (AutoMix's automation) -> fader
@@ -57,6 +59,12 @@ export class Deck {
   readonly fader: GainNode;
   /** BitChord: the filter mix's high- and low-pass, open (inaudible) except during one. */
   readonly sweep: { highpass: BiquadFilterNode; lowpass: BiquadFilterNode };
+  /**
+   * BitChord: a beat-length echo, fed from after the filters and returned
+   * after [gain], so its tail rings on once the deck itself is faded out
+   * (an echo-out). Silent unless a transition opens [echo.send].
+   */
+  readonly echo: { send: GainNode; delay: DelayNode; feedback: GainNode };
   readonly timeline = new Timeline();
   loaded: LoadedTrackMeta | null = null;
   /** How long play() takes to put audio out, learned from each start. */
@@ -90,9 +98,19 @@ export class Deck {
       highpass: new BiquadFilterNode(ctx, { type: 'highpass', frequency: 20, Q: 0.7 }),
       lowpass: new BiquadFilterNode(ctx, { type: 'lowpass', frequency: 20000, Q: 0.7 }),
     };
+    this.echo = {
+      send: new GainNode(ctx, { gain: 0 }),
+      delay: new DelayNode(ctx, { maxDelayTime: 2, delayTime: 0.5 }),
+      feedback: new GainNode(ctx, { gain: ECHO_FEEDBACK }),
+    };
     this.source = ctx.createMediaElementSource(audio);
     this.source.connect(this.eq.input);
     this.eq.output.connect(this.sweep.highpass).connect(this.sweep.lowpass).connect(this.gain).connect(this.fader).connect(destination);
+    // The echo leaves out the bass (a repeating kick is mud) and comes back in after the deck's gain.
+    const echoTone = new BiquadFilterNode(ctx, { type: 'highpass', frequency: 300, Q: 0.7 });
+    this.sweep.lowpass.connect(this.echo.send).connect(echoTone).connect(this.echo.delay);
+    this.echo.delay.connect(this.echo.feedback).connect(this.echo.delay);
+    this.echo.delay.connect(this.fader);
     audio.preservesPitch = true;
   }
 
@@ -211,12 +229,13 @@ export class Deck {
     this.audio.playbackRate = 1;
   }
 
-  /** Opens the filter mix's filters again. */
+  /** Opens the filters again and closes the echo send (a tail already in the echo rings out). */
   resetSweep(): void {
     const now = this.ctx.currentTime;
     for (const [param, open] of [
       [this.sweep.highpass.frequency, 20],
       [this.sweep.lowpass.frequency, 20000],
+      [this.echo.send.gain, 0],
     ] as const) {
       param.cancelScheduledValues(now);
       param.setValueAtTime(open, now);

@@ -310,6 +310,27 @@ async function fetchSabrWithFallbacks(
   throw lastError instanceof Error ? lastError : new Error(String(lastError));
 }
 
+/** The downloaded copy of [videoId] from the downloads library, or null when there is none (or it can't be read). */
+export async function fetchLocalTrackAudio(
+  videoId: string,
+  signal?: AbortSignal,
+  onProgress?: (read: number, total: number) => void,
+): Promise<TrackAudio | null> {
+  const { resolveLocalDownload } = await import('@/playback/downloadedStore');
+  const local = await resolveLocalDownload(videoId).catch(() => null);
+  if (!local) return null;
+  const res = await fetch(local.url, { signal, credentials: 'omit' }).catch(() => null);
+  if (!res?.ok) return null;
+  const bytes = await res.arrayBuffer();
+  if (bytes.byteLength === 0) return null;
+  onProgress?.(bytes.byteLength, bytes.byteLength);
+  return {
+    bytes,
+    musicVideo: false,
+    mime: res.headers.get('content-type') || (local.ext === 'flac' ? 'audio/flac' : 'audio/mp4'),
+  };
+}
+
 /**
  * The whole audio file of [videoId], for analysis and downloads: walks YouTube
  * clients for a direct audio URL first (VISIONOS serves direct ranges without
@@ -322,22 +343,8 @@ export async function fetchTrackAudio(
   { maxBytes = MAX_BYTES, onProgress, premium = false, preferM4a = false, maxBitrate, allowLocal = true }: FetchAudioOptions = {},
 ): Promise<TrackAudio> {
   if (allowLocal) {
-    const { resolveLocalDownload } = await import('@/playback/downloadedStore');
-    const local = await resolveLocalDownload(videoId).catch(() => null);
-    if (local) {
-      const res = await fetch(local.url, { signal, credentials: 'omit' });
-      if (res.ok) {
-        const bytes = await res.arrayBuffer();
-        if (bytes.byteLength > 0) {
-          onProgress?.(bytes.byteLength, bytes.byteLength);
-          return {
-            bytes,
-            musicVideo: false,
-            mime: res.headers.get('content-type') || (local.ext === 'flac' ? 'audio/flac' : 'audio/mp4'),
-          };
-        }
-      }
-    }
+    const local = await fetchLocalTrackAudio(videoId, signal, onProgress);
+    if (local) return local;
   }
   const skipUnsigned = new Set<PlayerClientName>();
   const skipSigned = new Set<PlayerClientName>();

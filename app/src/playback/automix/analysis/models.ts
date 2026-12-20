@@ -20,8 +20,18 @@ import * as ort from 'onnxruntime-web/wasm';
 import ortWasmUrl from 'onnxruntime-web/ort-wasm-simd-threaded.wasm?url';
 
 ort.env.wasm.wasmPaths = { wasm: ortWasmUrl };
-// No cross-origin isolation here, so no SharedArrayBuffer: one thread.
-ort.env.wasm.numThreads = 1;
+/**
+ * WebAssembly threads need SharedArrayBuffer, which a page has only when it is
+ * cross-origin isolated: the desktop app sends the headers for that on
+ * Windows, macOS and Linux alike (desktop/src/main.ts, ISOLATION_HEADERS).
+ * Up to 4 threads (Beat This! and open-unmix gain little past that), one
+ * core left for playback; without isolation, one thread as before.
+ */
+export const MODEL_THREADS =
+  typeof SharedArrayBuffer !== 'undefined' && (self as { crossOriginIsolated?: boolean }).crossOriginIsolated
+    ? Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1))
+    : 1;
+ort.env.wasm.numThreads = MODEL_THREADS;
 
 // ---- FFT (radix-2, in place), as the native code -------------------------------------------
 

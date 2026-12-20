@@ -1,9 +1,9 @@
 /*
- * BitChord: the second step of a track's analysis, after essentia's
+ * BitChord: the first step of a track's analysis, before essentia's
  * (analysis.worker.ts): the phone's models, Beat This! for beats and
- * downbeats and the open-unmix vocal mask (models.ts), merged into essentia's
- * answer. Beat This! replaces essentia's grids wherever it finds one;
- * essentia's stay as the fallback.
+ * downbeats and the open-unmix vocal mask (models.ts). Essentia is then told
+ * the grids Beat This! found and runs its own rhythm only where it found
+ * none, as the fallback.
  *
  * One track per worker, ended by the analyzer after its answer: a run of
  * Beat This! grows ONNX Runtime's WebAssembly heap to ~360 MB, and that heap
@@ -14,43 +14,67 @@
  * The models: see models.ts for their origin and licence (AGPL-3.0, Orchard).
  */
 import { fitGrid, normalizeTempo } from './beatgrid';
-import type { AnalysisResult, AnalyzeResponse } from './analysis.worker';
-import { trackBeats, vocalCurve, VOCAL_FPS, type ModelGrid } from './models';
-import type { BeatSide, LocalGrid } from './types';
+import { trackBeats, vocalCurve, VOCAL_FPS, MODEL_THREADS, type ModelGrid } from './models';
+import type { BeatSide, LocalGrid, VocalWindow } from './types';
 
 export interface ModelsRequest {
   type: 'models';
   fileKey: string;
-  /** Essentia's answer, which the models' grids and vocal curves are merged into. */
-  result: AnalysisResult;
   /** Mono 22,050 Hz windows for Beat This! (the opening and the end). */
   beatWindows: { offsetSec: number; pcm: Float32Array }[];
   /** Stereo 44.1 kHz windows for the vocal mask. */
   vocalWindows: { offsetSec: number; left: Float32Array; right: Float32Array }[];
 }
 
+/** What the models found; a side's grid is null where Beat This! found none. */
+export interface ModelsAnswer {
+  headBeats: BeatSide | null;
+  tailBeats: BeatSide | null;
+  headGrid: LocalGrid | null;
+  tailGrid: LocalGrid | null;
+  vocals: VocalWindow[];
+  threads: number;
+  beatMs: number;
+  vocalMs: number;
+}
+
+export interface ModelsResponse {
+  type: 'result' | 'error';
+  fileKey: string;
+  message?: string;
+  result?: ModelsAnswer;
+}
+
 self.onmessage = async (ev: MessageEvent<ModelsRequest>) => {
-  const { fileKey, result, beatWindows, vocalWindows } = ev.data;
+  const { fileKey, beatWindows, vocalWindows } = ev.data;
   try {
-    // one at a time: a single wasm session runs one inference at once
+    const t0 = performance.now();
+    // one at a time: a single wasm session runs one inference at once (each on MODEL_THREADS threads)
     const grids: (ModelGrid | null)[] = [];
     for (const w of beatWindows.slice(0, 2)) grids.push(await trackBeats(w.pcm, w.offsetSec).catch(() => null));
     const [head = null, tail = null] = grids;
-    result.headBeats = head ? beatSide(head) : null;
-    result.tailBeats = tail ? beatSide(tail) : (beatWindows.length === 1 ? result.headBeats : null);
-    if (result.headBeats) {
-      const g = localGrid(result.headBeats);
-      Object.assign(result, { bpm: g.bpm, beatIntervalSec: g.beatIntervalSec, firstDownbeatSec: g.firstDownbeatSec, gridConfidence: g.gridConfidence });
-    }
-    if (result.tailBeats) result.tailGrid = localGrid(result.tailBeats);
+    const headBeats = head ? beatSide(head) : null;
+    const tailBeats = tail ? beatSide(tail) : (beatWindows.length === 1 ? headBeats : null);
+    const t1 = performance.now();
 
+    const vocals: VocalWindow[] = [];
     for (const w of vocalWindows) {
       const curve = await vocalCurve(w.left, w.right).catch(() => null);
-      if (curve) result.vocals.push({ startSec: w.offsetSec, fps: VOCAL_FPS, curve: Array.from(curve) });
+      if (curve) vocals.push({ startSec: w.offsetSec, fps: VOCAL_FPS, curve: Array.from(curve) });
     }
-    postMessage({ type: 'result', fileKey, result } satisfies AnalyzeResponse);
+    const result: ModelsAnswer = {
+      headBeats,
+      tailBeats,
+      headGrid: headBeats ? localGrid(headBeats) : null,
+      tailGrid: tailBeats ? localGrid(tailBeats) : null,
+      vocals,
+      threads: MODEL_THREADS,
+      beatMs: Math.round(t1 - t0),
+      vocalMs: Math.round(performance.now() - t1),
+    };
+    postMessage({ type: 'result', fileKey, result } satisfies ModelsResponse);
   } catch (e) {
-    postMessage({ type: 'error', fileKey, message: String(e) } satisfies AnalyzeResponse);
+    postMessage({ type: 'error', fileKey, message: String(e) } satisfies ModelsResponse);
   }
 };
 

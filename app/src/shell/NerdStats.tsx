@@ -74,8 +74,7 @@ function AutomixLine({ videoId }: { videoId: string }) {
 
   let text: string;
   if (inParty) text = 'Automix: stopped in Listen Together';
-  else if (state?.state === 'scheduled' && state.plan) text = describeBlend(state);
-  else if (state?.loop) text = `Automix · loop mix ready · ${describeLoop(state)}`;
+  else if (state?.plan) text = describeBlend(state);
   else {
     // This song is read where it will be mixed out (its ending's grid), the next where it comes in (its opening's).
     const label = (id: string | null, outgoing: boolean) => {
@@ -84,12 +83,13 @@ function AutomixLine({ videoId }: { videoId: string }) {
       if (a) {
         const g = outgoing && a.tailGrid !== undefined ? a.tailGrid : a.bpm ? { bpm: a.bpm, gridConfidence: a.gridConfidence } : null;
         const key = a.camelot ? ` ${a.camelot.num}${a.camelot.letter}` : '';
-        const video = a.musicVideo ? ', music video: no loop' : '';
+        const video = a.musicVideo ? ', music video' : '';
         if (!g) return `analysed (no beat${key}${video})`;
         const grid = g.gridConfidence >= 0.2 ? `grid ${g.gridConfidence.toFixed(2)}` : `weak grid ${g.gridConfidence.toFixed(2)}`;
         return `analysed (${Math.round(g.bpm)} BPM${key}, ${grid}${video})`;
       }
       const status = analyzer.statusOf(id);
+      if (status === 'skipped') return 'addon track: not analysed, crossfades';
       return status === 'analyzing' ? 'analysing…' : status === 'error' ? 'failed' : 'waiting';
     };
     const next = state?.nextKey ?? nextInQueue;
@@ -99,29 +99,16 @@ function AutomixLine({ videoId }: { videoId: string }) {
   return <span className="truncate text-tertiary">{text}</span>;
 }
 
-/** "out 4-bar loop, clear by lyrics · in 2-bar, clear by mask · 111 → 85 BPM over 11 bars". */
-function describeLoop(state: AutoDJSnapshot): string {
-  const l = state.loop!;
-  const from = Math.round(l.out.bpm);
-  const to = Math.round(l.in.bpm / l.fold);
-  const tempo = from === to ? `${from} BPM` : `${from} → ${to} BPM over ${l.rampBars} bars`;
-  const fold = l.fold === 1 ? '' : l.fold > 1 ? ' (next in double time)' : ' (next in half time)';
-  const side = (p: typeof l.out) => `${p.bars}-bar, clear by ${p.checkedBy}`;
-  return `out ${side(l.out)} · in ${side(l.in)} · ${tempo}${fold}`;
-}
-
+/** "Automix · bass swap in 9 s · 16 bars · next at 1.020× · groove: one tempo, keys and vocals clear". */
 function describeBlend(state: AutoDJSnapshot): string {
   const plan = state.plan!;
-  const when =
-    state.startsInSec !== null && state.startsInSec > 0 ? `in ${Math.ceil(state.startsInSec)} s` : 'now';
-  if (plan.style === 'loop' && state.loop) {
-    return `Automix · ${state.startsInSec !== null && state.startsInSec > 0 ? `loop mix ${when}` : 'looping'} · ${describeLoop(state)}`;
-  }
-  if (plan.style === 'crossfade') return `Automix · crossfading ${when} · ${Math.round(plan.durationSec)} s · ${plan.reason ?? 'no beat match'}`;
-  const bars = state.beatSec ? Math.round(plan.durationSec / (4 * state.beatSec)) : null;
-  if (plan.style === 'filter') return `Automix · filter mix ${when} · ${bars ? `${bars} bars` : `${plan.durationSec.toFixed(1)} s`} · ${plan.reason}`;
-  const stretch = Math.abs(plan.rate - 1) < 0.0005 ? 'same tempo' : `next at ${plan.rate.toFixed(3)}×`;
-  return `Automix · mixing ${when} · ${bars ? `${bars} bars` : `${plan.durationSec.toFixed(1)} s`} · ${stretch}`;
+  const scheduled = state.state === 'scheduled';
+  const startsIn = scheduled ? state.startsInSec : null;
+  const when = !scheduled ? 'planned' : startsIn !== null && startsIn > 0 ? `in ${Math.ceil(startsIn)} s` : 'now';
+  const length = plan.bars ? `${plan.bars} bars` : `${plan.durationSec.toFixed(plan.durationSec < 1 ? 2 : 1)} s`;
+  const stretch = plan.rate === 1 || Math.abs(plan.rate - 1) < 0.0005 ? null : `next at ${plan.rate.toFixed(3)}×`;
+  const why = plan.reason ? `${plan.strategy}: ${plan.reason}` : plan.strategy;
+  return ['Automix', `${plan.styleName} ${when}`, length, stretch, why].filter(Boolean).join(' · ');
 }
 
 /** The analysis queue, once the Automix code is loaded; re-renders as its statuses change. */

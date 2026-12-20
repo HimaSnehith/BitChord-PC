@@ -67,7 +67,9 @@ function makeFakeDeck(options: {
       reset: vi.fn(),
       setGainAt: vi.fn(),
       rampGain: vi.fn(),
+      param: vi.fn(() => param()),
     },
+    echo: { send: { gain: param() }, delay: { delayTime: param() }, feedback: { gain: param() } },
     gain: { gain: param() },
     fader: { gain: param() },
     sweep: { highpass: { frequency: param() }, lowpass: { frequency: param() } },
@@ -117,9 +119,6 @@ describe('AutoDJ boundary & mix-in safety guards', () => {
       loadBack,
       handoff: vi.fn(),
       finished: vi.fn(),
-      loopDecks: vi.fn(),
-      sungSpans: vi.fn(async () => null),
-      hold: vi.fn(),
     };
 
     const dj = new AutoDJ(host);
@@ -153,9 +152,6 @@ describe('AutoDJ boundary & mix-in safety guards', () => {
       loadBack,
       handoff: vi.fn(),
       finished: vi.fn(),
-      loopDecks: vi.fn(),
-      sungSpans: vi.fn(async () => null),
-      hold: vi.fn(),
     };
 
     const dj = new AutoDJ(host);
@@ -188,9 +184,6 @@ describe('AutoDJ boundary & mix-in safety guards', () => {
       loadBack,
       handoff: vi.fn(),
       finished: vi.fn(),
-      loopDecks: vi.fn(),
-      sungSpans: vi.fn(async () => null),
-      hold: vi.fn(),
     };
 
     const dj = new AutoDJ(host);
@@ -210,6 +203,7 @@ describe('AutoDJ boundary & mix-in safety guards', () => {
       to,
       fromAnalysis: makeTrackAnalysis('track-a', 200),
       toAnalysis: makeTrackAnalysis('track-b', 36, { introEndSec: 30, outroStartSec: 34 }),
+      haveAnalysis: true,
       bars: 8,
     });
 

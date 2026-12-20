@@ -28,6 +28,7 @@ export function startConfigSync(): (() => void) | undefined {
         crossfadeSec: s.crossfadeSec,
         automix: s.automix,
         automixBars: s.automixBars,
+        automixSameAlbum: s.automixSameAlbum,
         showNerdStats: s.showNerdStats,
         preferMusicOnly: s.preferMusicOnly,
         syncSong: s.syncSong,

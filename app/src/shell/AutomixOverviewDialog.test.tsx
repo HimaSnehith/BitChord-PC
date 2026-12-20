@@ -135,11 +135,14 @@ describe('AutomixOverviewDialog', () => {
       automixState: null,
       automixBars: 16,
     })!;
-    expect(view.beats).toBe(64);
+    // One tempo, neighbouring keys, the next song coming in at full energy: the planner hands over early.
+    // No blend runs past 20 s, so at 105 BPM that is 8 bars (32 beats), not the 16 asked for.
+    expect(view.style).toBe('early-handover');
+    expect(view.beats).toBe(32);
     expect(view.outgoing.bpm).toBe(105);
     expect(view.outgoing.camelot?.code).toBe('8B');
     expect(view.incoming.camelot?.code).toBe('9B');
-    expect(view.bassSwapAt).toBe(0.5);
+    expect(view.bassSwapAt).toBe(0.3);
     expect(view.fadeOut.length).toBe(64);
   });
 
@@ -206,7 +209,8 @@ describe('AutomixOverviewDialog', () => {
     expect(dialog!.textContent).toContain('171 bpm');
     expect(dialog!.textContent).toContain('8A');
     expect(dialog!.textContent).toContain('4A');
-    expect(dialog!.textContent).toContain('16 Bars');
+    // 8A into 4A clashes: a short 4-bar mix instead of a long blend.
+    expect(dialog!.textContent).toContain('4 Bars');
     expect(dialog!.querySelector('canvas')).not.toBeNull();
 
     // Pressing Escape dismisses cleanly.
