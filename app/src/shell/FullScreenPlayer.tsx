@@ -30,6 +30,7 @@ import { useLyrics } from '@/lyrics/useLyrics';
 import { Credits, PageLink, pageLink } from './Lcd';
 import { LyricsPanel, preloadLyricFont } from './LyricsPanel';
 import { MeshBackdrop } from './MeshBackdrop';
+import { MixingLabel } from './MixingLabel';
 import { albumPageFor } from './nowPlayingLinks';
 import { UpNext } from './UpNext';
 import { MixWindowHighlight, NerdStats } from './NerdStats';
@@ -109,15 +110,6 @@ function useWindowFullScreen(open: boolean): { maximized: boolean; fullscreen: b
   return { maximized, fullscreen, toggle };
 }
 
-const MIXING_CHARS = [
-  { ch: 'M', delay: '220ms' },
-  { ch: 'i', delay: '110ms' },
-  { ch: 'x', delay: '0ms' },
-  { ch: 'i', delay: '0ms' },
-  { ch: 'n', delay: '110ms' },
-  { ch: 'g', delay: '220ms' },
-] as const;
-
 /** The seek line under the track's names: thicker on hover, with the times beneath its ends. */
 function Scrubber({ paused = false }: { paused?: boolean }) {
   const { bar, elapsed, remaining, mixLabel, qualityLabel, dragging, handlers } = useScrubber(paused);
@@ -153,26 +145,7 @@ function Scrubber({ paused = false }: { paused?: boolean }) {
         >
           <QualityBadge preserveDuringMix />
         </span>
-        <span
-          ref={mixLabel}
-          role="button"
-          tabIndex={-1}
-          onClick={(e) => {
-            if (!e.currentTarget.hasAttribute('data-active') || !usePlayer.getState().automix) return;
-            e.stopPropagation();
-            useUi.getState().setAutomixOverviewOpen(true);
-          }}
-          className="pointer-events-none absolute inset-x-0 flex justify-center text-secondary opacity-0 will-change-[opacity,transform] data-active:pointer-events-auto data-active:cursor-pointer"
-          aria-hidden="true"
-        >
-          <span className="inline-flex items-baseline text-primary">
-            {MIXING_CHARS.map((c, idx) => (
-              <span key={idx} className="mix-char inline-block will-change-transform motion-reduce:animate-none" style={{ animationDelay: c.delay }}>
-                {c.ch}
-              </span>
-            ))}
-          </span>
-        </span>
+        <MixingLabel labelRef={mixLabel} className="absolute inset-x-0 flex justify-center text-secondary" />
         <span ref={remaining} />
       </div>
     </div>

@@ -15,6 +15,7 @@ import type { Deck } from './deck';
 import type { Candidate } from './selector';
 import { scheduleTransition, plannedBars, MIN_GRID_CONFIDENCE, type TransitionPlan } from './transition-scheduler';
 import { asOutgoing, gridOf, phraseAtOrBefore } from './grid';
+import { audioState, trace } from './trace';
 import type { LoopDeck } from './loopDeck';
 import {
   IN_REGION_SEC,
@@ -299,6 +300,7 @@ export class AutoDJ {
         const handoffAt = this.loopTimes?.handoffAt ?? this.plan.t0 + this.plan.durationSec / 2;
         if (!this.blend.handedOff && now >= handoffAt) {
           this.blend.handedOff = true;
+          trace(`HANDOFF now=${now.toFixed(2)} handoffAt=${handoffAt.toFixed(2)}`, `from ${audioState(this.blend.from.audio)}`, `to ${audioState(this.blend.to.audio)}`);
           this.host.handoff();
         }
         if (now > this.plan.t0 + this.plan.durationSec + 0.3) this.completeTransition();
@@ -473,6 +475,11 @@ export class AutoDJ {
     this.beatSec = grid ? grid.beatSec / outRate : null;
     this.state = 'scheduled';
     this.onTransition?.(cur, next, this.plan, this.transitionBars);
+    trace(
+      `BLEND planned (${this.plan.style}${this.plan.reason ? `: ${this.plan.reason}` : ''}): mixOut=${this.plan.mixOutTrackTime.toFixed(2)} mixIn=${this.plan.mixInTrackTime.toFixed(2)} rate=${this.plan.rate.toFixed(3)} duration=${this.plan.durationSec.toFixed(2)} t0=${this.plan.t0.toFixed(2)}`,
+      `front ${audioState(from.audio)}`,
+      `back ${audioState(to.audio)}`,
+    );
   }
 
   /**
@@ -542,6 +549,12 @@ export class AutoDJ {
     }
     const [outDeck, inDeck] = this.loopDecks;
     const times = scheduleLoopMix(plan, outDeck, inDeck, t0);
+    trace(
+      `LOOP planned: out=${plan.out.key}@${plan.out.loop.map((s) => s.toFixed(1))} in=${plan.in.key}@${plan.in.loop.map((s) => s.toFixed(1))} fold=${plan.fold}`,
+      `t0=${t0.toFixed(2)} (now=${now.toFixed(2)}) releaseAt=${times.releaseAt.toFixed(2)} elementAt=${times.elementAt.toFixed(2)} elementTrackTime=${times.elementTrackTime.toFixed(2)} handoffAt=${times.handoffAt.toFixed(2)}`,
+      `front ${audioState(from.audio)}`,
+      `back ${audioState(to.audio)}`,
+    );
     this.host.hold(true);
 
     // the outgoing element hands its sound to the deck at the loop start, then pauses
@@ -579,6 +592,13 @@ export class AutoDJ {
 
   private completeTransition(): void {
     const blend = this.blend;
+    if (blend) {
+      trace(
+        `COMPLETE now=${this.host.ctx.currentTime.toFixed(2)} loop=${this.loopTimes !== null}`,
+        `from ${audioState(blend.from.audio)}`,
+        `to ${audioState(blend.to.audio)}`,
+      );
+    }
     if (blend && this.loopTimes && this.loopDecks) {
       for (const d of this.loopDecks) d.unload();
       this.loopTimes = null;

@@ -11,6 +11,7 @@
 // pitch-preserving playbackRate, or by a seek when it is far off.
 import { ThreeBandEQ } from './eq';
 import { Timeline } from './timeline';
+import { audioState, trace } from './trace';
 
 export interface LoadedTrackMeta {
   fileKey: string;
@@ -271,6 +272,7 @@ export class Deck {
     audio.playbackRate = change.rate;
     if (audio.paused) {
       const target = Math.max(0, change.input + Math.max(0, now + this.latencySec - change.output) * change.rate);
+      trace(`deck ${this.id} start: output=${change.output.toFixed(2)} input=${change.input.toFixed(2)} now=${now.toFixed(2)} rate=${change.rate.toFixed(3)} target=${target.toFixed(2)}`, audioState(audio));
       if (Math.abs(audio.currentTime - target) > 0.02) audio.currentTime = target;
       const asked = this.ctx.currentTime;
       const started = () => {
@@ -304,8 +306,14 @@ export class Deck {
     if (expected === null || !this.timeline.activeAt(at) || audio.paused || audio.seeking || now < this.seekingUntil) return;
     const error = audio.currentTime - expected;
     if (Math.abs(error) > SEEK_ERROR_SEC) {
+      const target = expected + this.latencySec * rate;
+      trace(
+        `deck ${this.id} SERVO SEEK: expected=${expected.toFixed(2)} current=${audio.currentTime.toFixed(2)} error=${error.toFixed(2)} target=${target.toFixed(2)}`,
+        audioState(audio),
+        new Error().stack,
+      );
       audio.playbackRate = rate;
-      audio.currentTime = expected + this.latencySec * rate;
+      audio.currentTime = target;
       this.seekingUntil = now + 0.6;
       this.errors = [];
       return;

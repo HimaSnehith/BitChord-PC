@@ -159,6 +159,7 @@ contextBridge.exposeInMainWorld('bitchordDesktop', {
     cancel: () => ipcRenderer.invoke('bitchord-update:cancel'),
     install: () => ipcRenderer.invoke('bitchord-update:install'),
     openRelease: () => ipcRenderer.invoke('bitchord-update:open-release'),
+    notes: () => ipcRenderer.invoke('bitchord-update:notes'),
     onChange: (callback: (snapshot: unknown) => void) => {
       const handler = (_event: unknown, value: unknown) => callback(value);
       ipcRenderer.on('bitchord-update:event', handler);
@@ -169,6 +170,8 @@ contextBridge.exposeInMainWorld('bitchordDesktop', {
     minimize: () => ipcRenderer.send('window:minimize'),
     maximize: () => ipcRenderer.send('window:maximize'),
     close: () => ipcRenderer.send('window:close'),
+    // macOS only: its native traffic lights, hidden while the full-screen player covers the window.
+    setVisible: (on: boolean) => ipcRenderer.send('window:set-buttons-visible', on),
   },
   window: {
     state: () => ipcRenderer.invoke('bitchord-window:state'),

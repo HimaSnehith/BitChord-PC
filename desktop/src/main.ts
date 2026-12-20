@@ -467,6 +467,12 @@ app.whenReady().then(async () => {
   ipcMain.on('window:close', (event) => {
     if (fromPage(event)) mainWindow?.close();
   });
+  // macOS draws its own window buttons (the traffic lights) over the page; the
+  // full-screen player has its own chrome there, so it hides them while open.
+  ipcMain.on('window:set-buttons-visible', (event, on: unknown) => {
+    if (!fromPage(event) || !mainWindow || process.platform !== 'darwin') return;
+    mainWindow.setWindowButtonVisibility(!!on);
+  });
   ipcMain.on('bitchord-desktop:open-external', (event, url: unknown) => {
     if (fromPage(event) && typeof url === 'string') openExternally(url);
   });

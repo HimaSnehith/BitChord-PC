@@ -292,8 +292,9 @@ export function QualityBadge({
   }, [bitPerfect, videoId]);
 
   // Only the measured Lossless, Hi-Res Lossless and Dolby Atmos tiers get a badge (the phone's
-  // LosslessOrStats); Bit-Perfect is the output mode's own state, not a stream tier.
-  const label = bitPerfect ? 'Bit-Perfect' : qualityLabel(quality);
+  // LosslessOrStats); Bit-Perfect is the output mode's own state, not a stream tier. An
+  // upgrade in flight is still announced: its wave draws itself while the addons are looked at.
+  const label = bitPerfect ? 'Bit-Perfect' : quality === 'upgrading' ? 'Upgrading quality' : qualityLabel(quality);
   if (!label) return null;
   const confirmed = bitPerfect || quality === 'dolby' || quality === 'hi-res' || quality === 'lossless';
   const upgradingWave = !bitPerfect && quality === 'upgrading';

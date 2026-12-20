@@ -42,6 +42,7 @@ vi.mock('@/state/player', async () => {
 });
 
 import { usePlayer } from '@/state/player';
+import { MIXING_CHARS, subscribeMixFrame } from './mixSync';
 import { useScrubber } from './useScrubber';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -53,6 +54,25 @@ function MiniplayerHarness() {
       <span ref={elapsed} data-testid="elapsed" className="opacity-0" />
       <span ref={remaining} data-testid="remaining" className="opacity-0" />
       <div ref={bar} data-testid="bar" />
+    </div>
+  );
+}
+
+function MiniplayerWithMixHarness() {
+  const { bar, elapsed, remaining, mixLabel, qualityLabel } = useScrubber(false, { hideTimestampsDuringMix: false });
+  return (
+    <div>
+      <span ref={elapsed} data-testid="lcd-elapsed" className="opacity-0" />
+      <span ref={remaining} data-testid="lcd-remaining" className="opacity-0" />
+      <span ref={qualityLabel} data-testid="lcd-quality" />
+      <span ref={mixLabel} data-testid="lcd-mix" data-compact="">
+        {MIXING_CHARS.map((c, i) => (
+          <span key={i} className="mix-char">
+            {c.ch}
+          </span>
+        ))}
+      </span>
+      <div ref={bar} data-testid="lcd-bar" />
     </div>
   );
 }
@@ -214,5 +234,34 @@ describe('useScrubber Mixing label for a plain crossfade', () => {
     expect(mixEl.style.opacity).toBe('0');
     expect(mixEl.hasAttribute('data-active')).toBe(false);
     expect(qualityEl.hasAttribute('data-hidden')).toBe(false);
+  });
+
+  it('drives miniplayer Mixing badge and broadcasts synced frames without touching hover timestamps', async () => {
+    mockBeat = null;
+    mockCrossfading = true;
+    const frames: { mixFade: number; ripplePhase: number; active: boolean }[] = [];
+    const unsub = subscribeMixFrame((f) => frames.push({ mixFade: f.mixFade, ripplePhase: f.ripplePhase, active: f.active }));
+
+    await act(async () => {
+      root.render(<MiniplayerWithMixHarness />);
+    });
+
+    const elapsed = host.querySelector('[data-testid="lcd-elapsed"]') as HTMLSpanElement;
+    const remaining = host.querySelector('[data-testid="lcd-remaining"]') as HTMLSpanElement;
+    const qualityEl = host.querySelector('[data-testid="lcd-quality"]') as HTMLSpanElement;
+    const mixEl = host.querySelector('[data-testid="lcd-mix"]') as HTMLSpanElement;
+
+    await waitUntil(() => mixEl.hasAttribute('data-active'));
+    expect(elapsed.style.opacity).toBe('');
+    expect(remaining.style.opacity).toBe('');
+    expect(mixEl.hasAttribute('data-visible')).toBe(true);
+    expect(qualityEl.hasAttribute('data-hidden')).toBe(true);
+
+    const chars = [...mixEl.querySelectorAll<HTMLElement>('.mix-char')];
+    expect(chars[2]!.style.transform).toContain('translate3d(');
+    expect(frames.at(-1)?.active).toBe(true);
+    expect(frames.at(-1)?.mixFade).toBeGreaterThan(0.2);
+
+    unsub();
   });
 });

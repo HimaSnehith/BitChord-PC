@@ -67,10 +67,24 @@ let sharedLyricSheet: CSSStyleSheet | null = null;
 /** Suppresses every residual line blur (including .scroll-exiting) while `no-blur` is active during transitions. */
 const NO_BLUR = ':host([no-blur]) .lyrics-line { filter: none !important; }';
 
+/**
+ * Devanagari and Gurmukhi upper/lower marks (rasso, dirga, reph, chandrabindu, ukar)
+ * extend past SF Pro Display / DM Sans's 1.17–1.2 line box, where `background-clip: text`
+ * on inline-block syllables clips them flat. Vertical padding with matching negative
+ * margin widens the paint area without altering layout, and 1.28 line-height keeps
+ * wrapped Indic lines from colliding.
+ */
+const GLYPH_BLEED =
+  '.lyrics-container { --am-lyrics-line-height: 1.28; }' +
+  '.background-vocal-container { line-height: 1.28; }' +
+  '.lyrics-syllable.no-chars, .progress-text { padding-block: 0.22em; margin-block: -0.22em; }';
+
 function getLyricSheet(): CSSStyleSheet {
   if (!sharedLyricSheet) {
     sharedLyricSheet = new CSSStyleSheet();
-    sharedLyricSheet.replaceSync(HIDE_FOOTER + HIDE_HEADER + FAR_LINES + DARK_CONTRAST + LIGHT_THEME + FULL_SIZE + NO_BLUR);
+    sharedLyricSheet.replaceSync(
+      HIDE_FOOTER + HIDE_HEADER + FAR_LINES + DARK_CONTRAST + LIGHT_THEME + FULL_SIZE + GLYPH_BLEED + NO_BLUR,
+    );
   }
   return sharedLyricSheet;
 }
@@ -179,7 +193,7 @@ const LIGHT_THEME = `
  */
 const FULL_SIZE =
   ':host([data-full]) .lyrics-container { --lyplus-font-size-base: var(--bitchord-lyric-size, 34px);' +
-  ' --am-lyrics-line-height: 1.2; --am-lyrics-line-spacing: calc(var(--bitchord-lyric-size, 34px) * 0.7);' +
+  ' --am-lyrics-line-height: 1.28; --am-lyrics-line-spacing: calc(var(--bitchord-lyric-size, 34px) * 0.7);' +
   ' --lyrics-scroll-padding-top: 30%; --am-lyrics-inline-padding: 0px; }';
 
 /**

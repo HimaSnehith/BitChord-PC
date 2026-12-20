@@ -91,7 +91,7 @@ describe('QualityBadge filtering', () => {
     expect(host.textContent).toBe('Dolby Atmos');
   });
 
-  it('never renders codec, lossy, high-bitrate or in-flight upgrade badges', () => {
+  it('never renders codec or lossy badges', () => {
     const hidden = [
       stream('AAC', { bitrateKbps: 128 }),
       stream('AAC', { bitrateKbps: 320 }),
@@ -108,20 +108,23 @@ describe('QualityBadge filtering', () => {
       expect(host.querySelector('button')).toBeNull();
       expect(host.textContent).toBe('');
     }
+  });
 
+  it('draws the upgrading wave, not a tier, while a quality look runs over a lossy stream', () => {
     setStream(stream('Opus', { bitrateKbps: 160 }));
     mockState.upgrading = ['vid-1'];
     renderBadge();
-    expect(host.querySelector('button')).toBeNull();
+    expect(host.textContent).toContain('Upgrading quality');
+    expect(host.querySelectorAll('.animate-lossless-wave').length).toBeGreaterThan(0);
   });
 
-  it('does not draw an Upgrading To Bit-Perfect badge over a lossy stream', () => {
+  it('never claims Bit-Perfect while upgrading a lossy stream', () => {
     mockState.bitPerfectAudio = true;
     mockState.upgrading = ['vid-1'];
     setStream(stream('Opus', { bitrateKbps: 160 }));
     renderBadge();
-    expect(host.querySelector('button')).toBeNull();
-    expect(host.textContent).not.toContain('Upgrading');
+    expect(host.textContent).not.toContain('Bit-Perfect');
+    expect(host.textContent).toContain('Upgrading quality');
   });
 
   it('keeps the same filter in the compact miniplayer badge', () => {

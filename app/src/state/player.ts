@@ -33,6 +33,7 @@ import { useKaraoke } from '@/playback/karaoke/store';
 import { trackLog } from '@/playback/trackLog';
 import type { LoadedTrack, SourceMergeResult, StreamStats, TrackMeta, YouTubeEngine } from '@/playback/youtube/engine';
 import type { AutomixGraph, AutoDJSnapshot } from '@/playback/automix';
+import { audioState, trace } from '@/playback/automix/engine/trace';
 
 export interface NowPlaying {
   videoId: string;
@@ -553,6 +554,7 @@ function ensureAutomix(): Promise<AutomixGraph | null> {
         },
         finished: () => {
           const promoted = all[active]!;
+          trace(`FINISHED: active=${active}`, `promoted ${audioState(promoted.audio)}`, `stopped ${audioState(all[1 - active]!.audio)}`);
           void all[1 - active]!.engine
             .stop()
             .catch(() => {})
@@ -617,6 +619,11 @@ function automixHandoff() {
   mixLoaded = null;
   const plan = planNext(true);
   const entry = plan?.kind === 'index' ? plan.queue[plan.index] : undefined;
+  trace(
+    `HANDOFF host: active=${active} loaded=${loaded?.videoId ?? null} planned=${entry?.track.videoId ?? null} kind=${plan?.kind ?? null}`,
+    `A ${audioState(decks[0]!.audio)}`,
+    `B ${audioState(decks[1]!.audio)}`,
+  );
   if (!plan || plan.kind !== 'index' || !entry || !loaded || entry.track.videoId !== loaded.videoId) {
     trackLog.w('automix handoff found the queue moved; playing on', loaded?.videoId ?? null);
     graph?.dj.cancel();
@@ -788,11 +795,22 @@ function convertMusicOnly(at: number): Promise<void> {
       const now = current.queue[at];
       // The queue may have moved while the lookup ran; only replace the same row.
       if (!now || now.entryId !== entry.entryId || now.track.videoId !== videoId) return;
+      // The cut is what streams, the row is what the listener picked: keep the
+      // row's title, artists, album and artwork on screen and take the id (and
+      // whatever the row lacks) from the catalogue song. Spreading the cut in
+      // whole renamed the song under them seconds after they chose it.
       const track: Track = {
-        ...cut,
-        index: now.track.index,
-        plays: now.track.plays,
-        thumbnail: cut.thumbnail ?? now.track.thumbnail,
+        ...now.track,
+        videoId: cut.videoId,
+        title: now.track.title || cut.title,
+        artists: now.track.artists.length ? now.track.artists : cut.artists,
+        album: now.track.album ?? cut.album,
+        // The length belongs to what streams: a video's intro and outro aren't in the cut.
+        durationSec: cut.durationSec ?? now.track.durationSec,
+        explicit: now.track.explicit || cut.explicit,
+        thumbnail: now.track.thumbnail ?? cut.thumbnail,
+        // The cut is audio: no video surface for it, whatever the row was.
+        video: cut.video,
       };
       const aliases = [...new Set([...(now.aliasVideoIds ?? []), videoId])];
       usePlayer.setState({ queue: current.queue.map((e, i) => (i === at ? { ...now, track, aliasVideoIds: aliases } : e)) });
