@@ -412,6 +412,9 @@
   overflow-y: visible;
   text-overflow: ellipsis;
   white-space: nowrap;
+  /* clip, unlike hidden, doesn't let a flex or grid item shrink below its text,
+     so without this a long title in a flex row runs into the next card. */
+  min-width: 0;
 }
 
 /* Glass (report §1): the sidebar, the side panel and the phone's top bar. */
