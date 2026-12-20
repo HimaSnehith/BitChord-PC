@@ -131,7 +131,7 @@ vi.mock('@/lib/usePageTint', () => ({
   usePageTint: () => undefined,
 }));
 
-import { AlbumActions, sortAlbumTracks } from './AlbumActions';
+import { AlbumActions, playlistShareUrl, sortAlbumTracks, spotifyPlaylistShareUrl } from './AlbumActions';
 import { overlayGlassButtonClass } from '@/components/BackButton';
 import { useArtistIconColor } from '@/lib/usePageTint';
 import ArtistPage from '@/pages/ArtistPage';
@@ -562,5 +562,54 @@ describe('ArtistPage Back & Share buttons', () => {
     const iconColor = header.style.getPropertyValue('--hero-artist-icon');
     // Very dark #331100 is lifted so it stays crisp inside the smoked-glass pill over white
     expect(iconColor).not.toBe('#331100');
+  });
+});
+
+describe('Playlist controls via AlbumActions', () => {
+  it('supports order, search, download all, and playlist share URLs when kind="playlist"', () => {
+    expect(playlistShareUrl('VLPL_abc123')).toBe('https://music.youtube.com/playlist?list=PL_abc123');
+    expect(spotifyPlaylistShareUrl('37i9dQZF1DXcBWIGoYBM5M')).toBe(
+      'https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M',
+    );
+
+    const playlistContext = {
+      source: { title: 'My Playlist', type: 'playlist' as const, id: 'VLPL_abc123' },
+    };
+
+    act(() => {
+      root.render(
+        <AlbumActions
+          albumId="VLPL_abc123"
+          albumTitle="My Playlist"
+          tracks={tracks}
+          context={playlistContext}
+          sort="default"
+          onChangeSort={() => {}}
+          searchOpen={true}
+          searchQuery=""
+          matchCount={2}
+          totalCount={2}
+          onOpenSearch={() => {}}
+          onSearchChange={() => {}}
+          onCloseSearch={() => {}}
+          kind="playlist"
+          shareUrl={playlistShareUrl('VLPL_abc123')}
+        />,
+      );
+    });
+
+    expect(host.querySelector('button[aria-label="Sort playlist"]')).not.toBeNull();
+    expect(host.querySelector('button[aria-label="Search playlist"]')).not.toBeNull();
+    expect(host.querySelector('input[aria-label="Filter songs in playlist"]')).not.toBeNull();
+
+    const moreBtn = host.querySelector('button[aria-label="More options for My Playlist"]') as HTMLButtonElement;
+    act(() => moreBtn.click());
+    const menu = document.body.querySelector('[role="menu"]');
+    expect(menu).not.toBeNull();
+    const items = Array.from(menu!.querySelectorAll('[role="menuitem"]')).map((el) => el.textContent?.trim());
+    expect(items).toEqual(['Add to playlist', 'Play next', 'Add to queue', 'Download all', 'Share']);
+
+    act(() => (menu!.querySelectorAll('[role="menuitem"]')[4] as HTMLButtonElement).click());
+    expect(mockCopyText).toHaveBeenCalledWith('https://music.youtube.com/playlist?list=PL_abc123', 'Link copied');
   });
 });

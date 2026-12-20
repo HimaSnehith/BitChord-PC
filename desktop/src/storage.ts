@@ -1,5 +1,5 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { writeFileAtomic } from './appPaths';
 
 type Changes = Record<string, { oldValue?: unknown; newValue?: unknown }>;
 type Listener = (changes: Changes, area: 'local') => void;
@@ -66,10 +66,11 @@ export class FileStorage {
   flush(): void {
     clearTimeout(this.writing);
     this.writing = undefined;
-    mkdirSync(dirname(this.file), { recursive: true });
-    const temp = `${this.file}.tmp`;
-    writeFileSync(temp, JSON.stringify(this.data));
-    renameSync(temp, this.file);
+    try {
+      writeFileAtomic(this.file, JSON.stringify(this.data));
+    } catch (error) {
+      console.error(`BitChord: failed saving ${this.file}`, error);
+    }
   }
 
   private changed(changes: Changes): void {

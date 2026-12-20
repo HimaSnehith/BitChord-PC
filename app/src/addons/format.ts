@@ -12,7 +12,7 @@ export interface StreamFormat {
   bitDepth: number | null;
 }
 
-const LOSSLESS_CODECS = new Set(['flac', 'alac', 'wav', 'aiff', 'ape', 'wv', 'dsf', 'dff']);
+const LOSSLESS_CODECS = new Set(['flac', 'x-flac', 'alac', 'wav', 'x-wav', 'pcm', 'aiff', 'ape', 'wv', 'dsd', 'dsf', 'dff']);
 const ATMOS_CODECS = new Set(['eac3-joc', 'ec3-joc', 'dolby-atmos']);
 
 export const isLossless = (f: StreamFormat): boolean | null => (f.codec ? LOSSLESS_CODECS.has(f.codec) : null);

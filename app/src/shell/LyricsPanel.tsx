@@ -67,10 +67,24 @@ let sharedLyricSheet: CSSStyleSheet | null = null;
 /** Suppresses every residual line blur (including .scroll-exiting) while `no-blur` is active during transitions. */
 const NO_BLUR = ':host([no-blur]) .lyrics-line { filter: none !important; }';
 
+/**
+ * Devanagari and Gurmukhi upper/lower marks (rasso, dirga, reph, chandrabindu, ukar)
+ * extend past SF Pro Display / DM Sans's 1.17–1.2 line box, where `background-clip: text`
+ * on inline-block syllables clips them flat. Vertical padding with matching negative
+ * margin widens the paint area without altering layout, and 1.28 line-height keeps
+ * wrapped Indic lines from colliding.
+ */
+const GLYPH_BLEED =
+  '.lyrics-container { --am-lyrics-line-height: 1.28; }' +
+  '.background-vocal-container { line-height: 1.28; }' +
+  '.lyrics-syllable.no-chars, .progress-text { padding-block: 0.22em; margin-block: -0.22em; }';
+
 function getLyricSheet(): CSSStyleSheet {
   if (!sharedLyricSheet) {
     sharedLyricSheet = new CSSStyleSheet();
-    sharedLyricSheet.replaceSync(HIDE_FOOTER + HIDE_HEADER + FAR_LINES + LIGHT_THEME + FULL_SIZE + NO_BLUR);
+    sharedLyricSheet.replaceSync(
+      HIDE_FOOTER + HIDE_HEADER + FAR_LINES + DARK_CONTRAST + LIGHT_THEME + FULL_SIZE + GLYPH_BLEED + NO_BLUR,
+    );
   }
   return sharedLyricSheet;
 }
@@ -110,29 +124,41 @@ function useLyricFont(): boolean {
  */
 const FAR_LINES =
   ':host(:not([data-light])) .lyrics-line:not(.active):not(.pre-active):not(.lyrics-activest):not(.post-active-line):not(.next-active-line)' +
-  ':not(.prev-2):not(.prev-3):not(.next-2):not(.next-3):not(.lyrics-gap) { opacity: 0.46; }';
+  ':not(.prev-2):not(.prev-3):not(.next-2):not(.next-3):not(.lyrics-gap) { opacity: 0.58; }';
 
-/** Crisp light-mode palette (#222225 active, #B8B8BC / --lyrics-inactive inactive) for light panels. */
+/**
+ * Dark-mode contrast: am-lyrics derives its inactive colour from the highlight
+ * colour at 45% transparency and then fades the line again, which leaves
+ * ordinary lyrics around a quarter opaque. Raising the colour keeps the same
+ * hierarchy (active brightest, neighbours fading) while staying readable.
+ */
+const DARK_CONTRAST = `
+  :host(:not([data-light])) {
+    --lyplus-text-secondary: color-mix(in srgb, var(--lyplus-lyrics-palette), transparent 28%);
+  }
+`;
+
+/** Crisp light-mode palette (#222225 active, --lyrics-inactive inactive) for light panels. */
 const LIGHT_THEME = `
   :host([data-light]) {
     --am-lyrics-highlight-color: #222225;
     --lyplus-lyrics-palette: #222225;
     --lyplus-text-primary: #222225;
     --lyplus-text-secondary: #8E8E93;
-    --word-inactive-color: var(--lyrics-inactive, #B8B8BC);
+    --word-inactive-color: var(--lyrics-inactive, #8E8E93);
     --am-lyrics-highlight-surface: rgba(34, 34, 37, 0.06);
   }
   :host([data-light]) .lyrics-line {
     opacity: 1 !important;
-    color: var(--lyrics-inactive, #B8B8BC);
+    color: var(--lyrics-inactive, #8E8E93);
   }
   :host([data-light]) .lyrics-container:not(.is-unsynced) .lyrics-line:not(.active):not(.pre-active):not(.lyrics-gap) .lyrics-syllable.no-chars:not(.line-synced),
   :host([data-light]) .lyrics-container:not(.is-unsynced) .lyrics-line:not(.active):not(.pre-active):not(.lyrics-gap) .lyrics-syllable span.char {
-    background-color: var(--lyrics-inactive, #B8B8BC) !important;
+    background-color: var(--lyrics-inactive, #8E8E93) !important;
   }
   :host([data-light]) .lyrics-syllable.line-synced {
     opacity: 1 !important;
-    color: var(--lyrics-inactive, #B8B8BC) !important;
+    color: var(--lyrics-inactive, #8E8E93) !important;
   }
   :host([data-light]) .lyrics-line:is(.active, .pre-active) {
     opacity: 1 !important;
@@ -167,7 +193,7 @@ const LIGHT_THEME = `
  */
 const FULL_SIZE =
   ':host([data-full]) .lyrics-container { --lyplus-font-size-base: var(--bitchord-lyric-size, 34px);' +
-  ' --am-lyrics-line-height: 1.2; --am-lyrics-line-spacing: calc(var(--bitchord-lyric-size, 34px) * 0.7);' +
+  ' --am-lyrics-line-height: 1.28; --am-lyrics-line-spacing: calc(var(--bitchord-lyric-size, 34px) * 0.7);' +
   ' --lyrics-scroll-padding-top: 30%; --am-lyrics-inline-padding: 0px; }';
 
 /**
@@ -759,7 +785,7 @@ export function LyricsPanel({
       ? '[--systemPrimary:#ffffffeb] [--systemSecondary:#ffffffa3] [--labelDivider:#ffffff1f]'
       : isDarkTheme
         ? ''
-        : '[--systemPrimary:#222225] [--systemSecondary:#6e6e73] [--labelDivider:#0000001a] [--lyrics-inactive:color-mix(in_srgb,#222225_36%,transparent)]';
+        : '[--systemPrimary:#222225] [--systemSecondary:#6e6e73] [--labelDivider:#0000001a] [--lyrics-inactive:color-mix(in_srgb,#222225_55%,transparent)]';
   const empty = full
     ? 'flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center type-title-3 text-secondary'
     : 'flex flex-1 flex-col items-center justify-center gap-2 px-6 pb-20 text-center type-[400_12px/16px] text-secondary';

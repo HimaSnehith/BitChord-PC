@@ -59,15 +59,87 @@ export function endMs(l: LyricLine): number {
   return Math.max(lead, l.background ? endMs(l.background) : lead);
 }
 
-/** LyricSyllable.normalized: in order, end to end, covering the word; empty when there's nothing to split. */
-export function normalizedSyllables(parts: LyricSyllable[], length: number): LyricSyllable[] {
-  const usable = parts.filter((p) => p.endChar > p.startChar && p.startChar < length).sort((a, b) => a.startChar - b.startChar);
-  if (usable.length < 2) return [];
-  return usable.map((part, index) => ({
+const graphemeSegmenter =
+  typeof Intl !== 'undefined' && 'Segmenter' in Intl
+    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+    : null;
+
+/** Indic viramas (halant): the sign that joins the next consonant into a conjunct. */
+const VIRAMAS = new Set([
+  0x094d, 0x09cd, 0x0a4d, 0x0acd, 0x0b4d, 0x0bcd, 0x0c4d, 0x0ccd, 0x0d4d, 0x0dca,
+].map((cp) => String.fromCodePoint(cp)));
+const ZWJ = '\u200d';
+
+const isMark = (char: string): boolean => /^\p{M}$/u.test(char);
+
+/**
+ * Where each grapheme cluster in [text] starts, plus its end.
+ *
+ * Intl.Segmenter's clusters are the base rule, and two Indic guards are added
+ * on top: a span may not begin on a combining mark, and may not begin right
+ * after a virama, which would cut a conjunct in half. Devanagari and Gurmukhi
+ * build a letter from a base and its matras, and a span that starts between
+ * them loses its base (the browser draws the mark on a dotted circle).
+ */
+function graphemeStarts(text: string): number[] {
+  const starts = graphemeSegmenter
+    ? [...graphemeSegmenter.segment(text)].map((part) => part.index)
+    : Array.from({ length: text.length }, (_, i) => i);
+  starts.push(text.length);
+  return starts;
+}
+
+function unsafeStart(text: string, index: number): boolean {
+  if (index <= 0 || index >= text.length) return false;
+  const next = String.fromCodePoint(text.codePointAt(index)!);
+  if (isMark(next)) return true;
+  const previous = String.fromCodePoint(text.codePointAt(index - 1)!);
+  return VIRAMAS.has(previous) || previous === ZWJ;
+}
+
+/**
+ * LyricSyllable.normalized: in order, end to end, covering the word; empty
+ * when there's nothing safe to split.
+ *
+ * Provider boundaries are snapped forward to the next grapheme boundary, so a
+ * mark always stays with the letter it belongs to; two parts that land on the
+ * same cluster become one.
+ */
+export function normalizedSyllables(parts: LyricSyllable[], text: string): LyricSyllable[] {
+  const length = text.length;
+  const boundaries = graphemeStarts(text);
+  const snap = (value: number): number => {
+    let at = boundaries.find((b) => b >= value) ?? length;
+    while (at < length && unsafeStart(text, at)) at = boundaries.find((b) => b > at) ?? length;
+    return at;
+  };
+  const usable = parts
+    .filter((p) => p.endChar > p.startChar && p.startChar < length)
+    .sort((a, b) => a.startChar - b.startChar)
+    .map((part) => ({
+      startMs: part.startMs,
+      endMs: Math.max(part.startMs, part.endMs),
+      startChar: part.startChar === 0 ? 0 : snap(part.startChar),
+    }));
+  // One span per distinct boundary, its timing widened over merged parts. A part
+  // that snaps to the word's end belongs to the last span, so its timing joins it.
+  const grouped: { startChar: number; startMs: number; endMs: number }[] = [];
+  for (const part of usable) {
+    const last = grouped.at(-1);
+    if (last && (last.startChar === part.startChar || part.startChar >= length)) {
+      last.startMs = Math.min(last.startMs, part.startMs);
+      last.endMs = Math.max(last.endMs, part.endMs);
+    } else {
+      grouped.push({ startChar: part.startChar, startMs: part.startMs, endMs: part.endMs });
+    }
+  }
+  if (grouped.length < 2) return [];
+  grouped[0]!.startChar = 0;
+  return grouped.map((part, index) => ({
     startMs: part.startMs,
-    endMs: Math.max(part.startMs, part.endMs),
-    startChar: index === 0 ? 0 : part.startChar,
-    endChar: usable[index + 1]?.startChar ?? length,
+    endMs: part.endMs,
+    startChar: part.startChar,
+    endChar: grouped[index + 1]?.startChar ?? length,
   }));
 }
 
@@ -97,7 +169,7 @@ export function wordsFromRuns(runs: TimedRun[], spacingIsExplicit = false): Lyri
   let start = 0;
   let end = 0;
   const flush = () => {
-    if (current) words.push({ startMs: start, endMs: Math.max(start, end), text: current, syllables: normalizedSyllables(parts, current.length) });
+    if (current) words.push({ startMs: start, endMs: Math.max(start, end), text: current, syllables: normalizedSyllables(parts, current) });
     current = '';
     parts = [];
   };

@@ -3,10 +3,11 @@
 // BitChord: the audio comes from YouTube (fetchTrackAudio) instead of a local
 // file, the queue is keyed by video id and takes priorities, and results are
 // kept in memory as well as IndexedDB so the mix loop can read them synchronously.
+import { isAddonKey } from '@/addons/resolve';
 import { collectGarbage } from '@/lib/gc';
 import { trackLog } from '@/playback/trackLog';
 import { getAnalysis, putAnalysis } from '../db';
-import { fetchTrackAudio, type TrackAudio } from '../fetchAudio';
+import { fetchAddonTrackAudio, fetchTrackAudio, type TrackAudio } from '../fetchAudio';
 import type { AnalyzeRequest, AnalyzeResponse } from './analysis.worker';
 import type { ModelsRequest } from './models.worker';
 import { BEAT_SR, VOCAL_WINDOW_SEC } from './models';
@@ -65,17 +66,26 @@ class Analyzer {
 
   /** The track's compressed audio: fetched once, kept for the last few tracks. */
   audioBytes(videoId: string): Promise<ArrayBuffer> {
-    return this.trackAudio(videoId).then((a) => a.bytes);
+    return this.trackAudio(videoId, this.results.get(videoId)?.tags).then((a) => a.bytes);
   }
 
-  private trackAudio(videoId: string): Promise<TrackAudio> {
+  private trackAudio(videoId: string, tags?: TrackTags): Promise<TrackAudio> {
     let held = this.bytes.get(videoId);
     if (held) {
       this.bytes.delete(videoId);
       this.bytes.set(videoId, held);
       return held;
     }
-    held = fetchTrackAudio(videoId);
+    held = isAddonKey(videoId)
+      ? fetchAddonTrackAudio(videoId, tags ?? {})
+      : fetchTrackAudio(videoId).catch(async (ytError: unknown) => {
+          if (!tags?.title?.trim()) throw ytError;
+          try {
+            return await fetchAddonTrackAudio(videoId, tags);
+          } catch {
+            throw ytError;
+          }
+        });
     held.catch(() => this.bytes.delete(videoId));
     this.bytes.set(videoId, held);
     while (this.bytes.size > KEEP_BYTES_FOR) this.bytes.delete(this.bytes.keys().next().value!);
@@ -114,13 +124,15 @@ class Analyzer {
       return;
     }
     this.setStatus(videoId, 'pending');
-    void getAnalysis(videoId).then((cached) => {
-      if (cached && cached.analysisVersion === ANALYSIS_VERSION) {
-        setBounded(this.results, videoId, cached, MAX_ANALYZED_IN_MEMORY);
-        this.queue = this.queue.filter((q) => q.videoId !== videoId);
-        this.setStatus(videoId, 'done');
-      }
-    });
+    void getAnalysis(videoId)
+      .then((cached) => {
+        if (cached && cached.analysisVersion === ANALYSIS_VERSION) {
+          setBounded(this.results, videoId, cached, MAX_ANALYZED_IN_MEMORY);
+          this.queue = this.queue.filter((q) => q.videoId !== videoId);
+          this.setStatus(videoId, 'done');
+        }
+      })
+      .catch(() => undefined);
     if (urgent) this.queue.unshift({ videoId, tags });
     else this.queue.push({ videoId, tags });
     void this.run();
@@ -164,8 +176,11 @@ class Analyzer {
       const started = performance.now();
       try {
         const analysis = await this.analyzeOne(videoId, tags);
+        this.failedAt.delete(videoId);
         setBounded(this.results, videoId, analysis, MAX_ANALYZED_IN_MEMORY);
-        await putAnalysis(analysis);
+        await putAnalysis(analysis).catch((e: unknown) => {
+          trackLog.d(`automix cache write skipped: ${String(e)}`, videoId);
+        });
         trackLog.i(
           `automix analysis: ${analysis.bpm?.toFixed(1) ?? '?'} BPM, ${analysis.keyName ?? '?'}, grid ${analysis.gridConfidence.toFixed(2)} in ${Math.round(performance.now() - started)}ms`,
           videoId,
@@ -185,7 +200,7 @@ class Analyzer {
 
   private async analyzeOne(videoId: string, tags: TrackTags): Promise<TrackAnalysis> {
     const started = performance.now();
-    const { bytes: arrayBuffer, musicVideo } = await this.trackAudio(videoId);
+    const { bytes: arrayBuffer, musicVideo } = await this.trackAudio(videoId, tags);
     const fetched = performance.now();
     const { mono, durationSec, beatWindows, vocalWindows } = await decodeForAnalysis(arrayBuffer);
     // the decodes the windows were cut from are garbage now, before the workers' heaps grow
@@ -208,8 +223,11 @@ class Analyzer {
         { type: 'models', fileKey: videoId, result, beatWindows, vocalWindows },
         [...beatWindows.map((w) => w.pcm.buffer), ...vocalWindows.flatMap((w) => [w.left.buffer, w.right.buffer])],
       );
-      if (models.type === 'error' || !models.result) throw new Error(models.message ?? 'analysis failed');
-      result = models.result;
+      if (models.type === 'error' || !models.result) {
+        trackLog.w(`automix model enrichment skipped (${models.message ?? 'unknown error'}); keeping Essentia grid`, videoId);
+      } else {
+        result = models.result;
+      }
     }
     const ms = (a: number, b: number) => Math.round(b - a);
     trackLog.d(

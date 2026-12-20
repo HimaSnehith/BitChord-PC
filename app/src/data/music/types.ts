@@ -79,6 +79,11 @@ export interface Track {
   removal?: { playlistId: string; setVideoId: string } | null;
   /** The row's "Remove from history" token, on the History page only. */
   historyToken?: string | null;
+  /**
+   * YouTube says this row is a music video upload (OMV/UGC) rather than the
+   * catalogue song. Absent when the response did not say.
+   */
+  video?: boolean;
 }
 
 export interface HeaderInfo {

@@ -445,9 +445,80 @@ export const mediaScheme: CustomScheme = {
 const FORWARDED = ['range', 'if-range', 'accept'];
 const EXPOSED = 'Content-Length, Content-Range, Content-Type, Accept-Ranges';
 
-export function serveAddonMedia(pageOrigin: string): void {
-  restoreSession();
-  protocol.handle(MEDIA_SCHEME, async (request) => {
+function cancelStream(stream: ReadableStream<Uint8Array> | null | undefined): void {
+  if (!stream) return;
+  try {
+    void stream.cancel().catch(() => {});
+  } catch {
+    // Already locked or closed.
+  }
+}
+
+/**
+ * Pipes [upstreamBody] downstream while tying both `request.signal` abort and
+ * downstream stream cancellation to `abort.abort()` + `reader.cancel()`, so
+ * paused/seeked/unloaded media requests release upstream HTTP sockets at once.
+ */
+function mirrorMediaBody(
+  upstreamBody: ReadableStream<Uint8Array>,
+  signal: AbortSignal | undefined,
+  abort: AbortController,
+): ReadableStream<Uint8Array> {
+  const reader = upstreamBody.getReader();
+  let cancelled = false;
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    signal?.removeEventListener('abort', onAbort);
+  };
+  const onAbort = () => {
+    cleanup();
+    abort.abort();
+    void reader.cancel().catch(() => {});
+  };
+  if (signal?.aborted) onAbort();
+  else signal?.addEventListener('abort', onAbort, { once: true });
+
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) {
+          cleanup();
+          if (!cancelled) {
+            try {
+              controller.close();
+            } catch {
+              // Stream already closed or cancelled.
+            }
+          }
+          return;
+        }
+        controller.enqueue(value);
+      } catch (error) {
+        cleanup();
+        if (!cancelled) {
+          try {
+            if (abort.signal.aborted) controller.close();
+            else controller.error(error);
+          } catch {
+            // Stream already closed or cancelled.
+          }
+        }
+      }
+    },
+    cancel(reason) {
+      cancelled = true;
+      cleanup();
+      abort.abort();
+      return reader.cancel(reason).catch(() => {});
+    },
+  });
+}
+
+export function createAddonMediaHandler(pageOrigin: string): (request: Request) => Promise<Response> {
+  return async (request) => {
     // Only the player's own page: a sign-in window shares this session.
     const origin = request.headers.get('origin');
     if (origin && origin !== pageOrigin) return new Response(null, { status: 403 });
@@ -459,6 +530,10 @@ export function serveAddonMedia(pageOrigin: string): void {
       });
     }
     if (request.method !== 'GET' && request.method !== 'HEAD') return new Response(null, { status: 405, headers: cors });
+
+    const signal = request.signal as AbortSignal | undefined;
+    if (signal?.aborted) return new Response(null, { status: 499, headers: cors });
+
     const source = new URL(request.url);
     const target = `https://${source.host}${source.pathname}${source.search}`;
     const headers: Record<string, string> = { 'User-Agent': USER_AGENT() };
@@ -466,8 +541,26 @@ export function serveAddonMedia(pageOrigin: string): void {
       const value = request.headers.get(name);
       if (value) headers[name] = value;
     }
+
+    const abort = new AbortController();
+    const onPreAbort = () => abort.abort();
+    signal?.addEventListener('abort', onPreAbort, { once: true });
+
     try {
-      const upstream = await net.fetch(target, { method: request.method, headers, credentials: 'omit', bypassCustomProtocolHandlers: true });
+      const upstream = await net.fetch(target, {
+        method: request.method,
+        headers,
+        credentials: 'omit',
+        bypassCustomProtocolHandlers: true,
+        signal: abort.signal,
+        ...(headers.range && { cache: 'no-store' }),
+      });
+      signal?.removeEventListener('abort', onPreAbort);
+      if (abort.signal.aborted || signal?.aborted) {
+        abort.abort();
+        cancelStream(upstream.body);
+        return new Response(null, { status: 499, headers: cors });
+      }
       const out = new Headers();
       // net.fetch hands back the body decoded, so a compressed answer's length no longer applies.
       const decoded = upstream.headers.has('content-encoding');
@@ -477,10 +570,22 @@ export function serveAddonMedia(pageOrigin: string): void {
         out.set(key, value);
       });
       for (const [key, value] of Object.entries(cors)) out.set(key, value);
-      return new Response(request.method === 'HEAD' ? null : upstream.body, { status: upstream.status, statusText: upstream.statusText, headers: out });
+      if (request.method === 'HEAD' || !upstream.body) {
+        cancelStream(upstream.body);
+        return new Response(null, { status: upstream.status, statusText: upstream.statusText, headers: out });
+      }
+      const body = mirrorMediaBody(upstream.body, signal, abort);
+      return new Response(body, { status: upstream.status, statusText: upstream.statusText, headers: out });
     } catch (error) {
+      signal?.removeEventListener('abort', onPreAbort);
+      if (abort.signal.aborted || signal?.aborted) return new Response(null, { status: 499, headers: cors });
       console.warn(`BitChord: addon media fetch failed for ${source.host}`, error);
       return new Response(null, { status: 502, headers: cors });
     }
-  });
+  };
+}
+
+export function serveAddonMedia(pageOrigin: string): void {
+  restoreSession();
+  protocol.handle(MEDIA_SCHEME, createAddonMediaHandler(pageOrigin));
 }

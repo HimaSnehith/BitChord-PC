@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { LATEST_RELEASE_API, isNewer, pickAsset, readRelease } from './updateRelease';
+import { LATEST_RELEASE_API, isNewer, pickAsset, readRelease, tagNamesVersion } from './updateRelease';
 
 const asset = (name: string, extra: Record<string, unknown> = {}) => ({
   name,
@@ -45,6 +45,17 @@ describe('updateRelease', () => {
   it('treats a beta as older than the release with the same numbers', () => {
     expect(isNewer('1.12', '1.12.0-beta1')).toBe(true);
     expect(isNewer('1.12-beta2', '1.12.0')).toBe(false);
+  });
+
+  it('matches a release tag to the app version by its numbers', () => {
+    // The release's tag drops the patch: v1.11 is the app's 1.11.0.
+    expect(tagNamesVersion('v1.11', '1.11.0')).toBe(true);
+    expect(tagNamesVersion('BitChord v1.11', '1.11.0')).toBe(true);
+    expect(tagNamesVersion('1.11.0', '1.11.0')).toBe(true);
+    expect(tagNamesVersion('v1.11.1', '1.11.0')).toBe(false);
+    expect(tagNamesVersion('v1.12', '1.11.0')).toBe(false);
+    expect(tagNamesVersion('v1', '1.11.0')).toBe(false);
+    expect(tagNamesVersion('nightly', '1.11.0')).toBe(false);
   });
 
   it("picks this machine's installer", () => {

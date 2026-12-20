@@ -406,6 +406,14 @@
   font: --value([*]) var(--font-family);
 }
 
+/* Clip only horizontally so tall Indic ascenders (rasso, dirga, chandrabindu) aren't shaved off. */
+@utility truncate {
+  overflow-x: clip;
+  overflow-y: visible;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Glass (report §1): the sidebar, the side panel and the phone's top bar. */
 @utility glass-material {
   background-color: var(--glassMaterialBackground);

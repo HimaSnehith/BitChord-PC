@@ -1,6 +1,6 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { appRoot } from './appPaths';
+import { readConfigJson, writeConfigJson } from './appPaths';
+
+const PLAYBACK_FILE = 'playback.json';
 
 export interface SavedPlaybackTrack {
   videoId: string;
@@ -43,9 +43,6 @@ let loaded = false;
 let dirty = false;
 let writing: ReturnType<typeof setTimeout> | undefined;
 
-function playbackFile(): string {
-  return join(appRoot(), 'config', 'playback.json');
-}
 
 function normalize(raw: unknown): SavedPlayback | null {
   if (!raw || typeof raw !== 'object') return null;
@@ -100,11 +97,7 @@ function normalize(raw: unknown): SavedPlayback | null {
 function load(): void {
   if (loaded) return;
   loaded = true;
-  try {
-    cache = normalize(JSON.parse(readFileSync(playbackFile(), 'utf8')));
-  } catch {
-    cache = null;
-  }
+  cache = normalize(readConfigJson(PLAYBACK_FILE));
 }
 
 /** Returns the last saved playback state from config/playback.json, or null if none exists. */
@@ -142,11 +135,7 @@ export function playbackFlush(): void {
   }
   if (!dirty || !cache) return;
   dirty = false;
-  const file = playbackFile();
-  mkdirSync(dirname(file), { recursive: true });
-  const temp = `${file}.tmp`;
-  writeFileSync(temp, JSON.stringify(cache, null, 2));
-  renameSync(temp, file);
+  writeConfigJson(PLAYBACK_FILE, cache);
 }
 
 function scheduleFlush(): void {

@@ -133,15 +133,20 @@ const setFailure = (videoId: string, reason: string | null) =>
   });
 
 export function cancelDownload(videoId: string): void {
-  controllers.get(videoId)?.abort();
+  const abort = controllers.get(videoId);
+  if (!abort) return;
+  controllers.delete(videoId);
+  setProgress(videoId, null);
+  abort.abort();
 }
 
 export function cancelAlbumDownload(albumId: string): void {
   const entry = collectionControllers.get(albumId);
   if (!entry) return;
-  entry.abort.abort();
-  for (const id of entry.trackIds) controllers.get(id)?.abort();
+  collectionControllers.delete(albumId);
   setCollectionBatch(albumId, null);
+  entry.abort.abort();
+  for (const id of entry.trackIds) cancelDownload(id);
 }
 
 export function clearDownloadFailure(videoId: string): void {
@@ -653,6 +658,11 @@ export async function downloadTrack(track: Track, options?: DownloadTrackOptions
         )
       : Promise.resolve(null);
 
+  const isCurrent = () => controllers.get(id) === abort && !abort.signal.aborted;
+  const updateProgress = (fraction: number) => {
+    if (isCurrent()) setProgress(id, fraction);
+  };
+
   try {
     let file: { bytes: Uint8Array; ext: string } | null = null;
     const stream = await addonCopy(track, quality, abort.signal).catch((error: unknown) => {
@@ -660,13 +670,15 @@ export async function downloadTrack(track: Track, options?: DownloadTrackOptions
       trackLog.w(`download: addon lookup failed: ${String(error)}`, id);
       return null;
     });
+    if (!isCurrent()) return false;
     if (stream) {
       trackLog.i(`download: from ${stream.sourceName}`, id);
-      file = await fetchAddonAudio(stream, abort.signal, (f) => setProgress(id, f)).catch((error: unknown) => {
+      file = await fetchAddonAudio(stream, abort.signal, updateProgress).catch((error: unknown) => {
         if (abort.signal.aborted || isAddonKey(id)) throw error;
         trackLog.w(`download: ${stream.sourceName} transfer failed, falling back to YouTube: ${String(error)}`, id);
         return null;
       });
+      if (!isCurrent()) return false;
     }
     if (!file) {
       if (isAddonKey(id)) throw new Error('this addon couldn’t download this track');
@@ -677,20 +689,24 @@ export async function downloadTrack(track: Track, options?: DownloadTrackOptions
         preferM4a: true,
         allowLocal: false,
         maxBitrate: quality === 'standard' ? STANDARD_MAX_BITRATE : undefined,
-        onProgress: (read, total) => total && setProgress(id, read / total),
+        onProgress: (read, total) => total && updateProgress(read / total),
       });
       const bytes = new Uint8Array(audio.bytes);
       file = { bytes, ext: probeAudioExtension(bytes, extensionFor(audio.mime, null)) };
     }
-    setProgress(id, 1);
+    if (!isCurrent()) return false;
+    updateProgress(1);
 
-    const [enriched, cover, resolvedLyrics, animatedArt] = await Promise.all([
-      enrichedPromise,
-      coverPromise,
-      lyricsPromise,
-      animatedArtPromise,
+    const abortedPromise = new Promise<never>((_, reject) => {
+      if (abort.signal.aborted) reject(new DOMException('Aborted', 'AbortError'));
+      else abort.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+    });
+
+    const [enriched, cover, resolvedLyrics, animatedArt] = await Promise.race([
+      Promise.all([enrichedPromise, coverPromise, lyricsPromise, animatedArtPromise]),
+      abortedPromise,
     ]);
-    if (abort.signal.aborted) return false;
+    if (!isCurrent()) return false;
 
     const artist = enriched.artists.map((a) => a.name).join(', ') || initialArtists;
     const fileName = artist ? `${artist} - ${enriched.title}` : fallbackName;
@@ -708,6 +724,7 @@ export async function downloadTrack(track: Track, options?: DownloadTrackOptions
       cover: cover?.bytes ?? null,
       coverIsPng: cover?.isPng ?? false,
     });
+    if (!isCurrent()) return false;
 
     await save(fileName, file.ext, taggedBytes, enriched, resolvedLyrics, animatedArt, silent);
     trackLog.i(`download: saved ${(taggedBytes.byteLength / 1048576).toFixed(1)} MB .${file.ext}`, id);
@@ -719,13 +736,17 @@ export async function downloadTrack(track: Track, options?: DownloadTrackOptions
     }
     const reason = error instanceof Error ? error.message : String(error);
     trackLog.e(`download failed: ${reason}`, id);
-    setFailure(id, reason.includes('does not allow downloads') ? reason : 'Download failed');
-    if (!silent) toast(reason.includes('does not allow downloads') ? reason : 'Couldn’t download this song');
+    if (controllers.get(id) === abort) {
+      setFailure(id, reason.includes('does not allow downloads') ? reason : 'Download failed');
+      if (!silent) toast(reason.includes('does not allow downloads') ? reason : 'Couldn’t download this song');
+    }
     return false;
   } finally {
     options?.signal?.removeEventListener('abort', onParentAbort);
-    controllers.delete(id);
-    setProgress(id, null);
+    if (controllers.get(id) === abort) {
+      controllers.delete(id);
+      setProgress(id, null);
+    }
   }
 }
 
@@ -747,18 +768,29 @@ export async function downloadAlbum(albumId: string, albumTitle: string, tracks:
   }
   if (!unique.length) return;
 
-  await Promise.all(unique.map((t) => verifyDownloadedTrack(t.videoId)));
+  const batchAbort = new AbortController();
+  const batchEntry = { abort: batchAbort, trackIds: [] as string[] };
+  collectionControllers.set(albumId, batchEntry);
 
-  const downloadedNow = useDownloads.getState().downloaded;
-  const pending = unique.filter((t) => !(t.videoId in downloadedNow));
-  if (!pending.length) {
-    toast(`“${albumTitle}” is already downloaded`);
-    return;
+  let pending: Track[] = [];
+  try {
+    await Promise.all(unique.map((t) => verifyDownloadedTrack(t.videoId)));
+    if (batchAbort.signal.aborted || collectionControllers.get(albumId) !== batchEntry) return;
+
+    const downloadedNow = useDownloads.getState().downloaded;
+    pending = unique.filter((t) => !(t.videoId in downloadedNow));
+    if (!pending.length) {
+      collectionControllers.delete(albumId);
+      toast(`“${albumTitle}” is already downloaded`);
+      return;
+    }
+  } catch (error) {
+    if (collectionControllers.get(albumId) === batchEntry) collectionControllers.delete(albumId);
+    throw error;
   }
 
-  const batchAbort = new AbortController();
   const trackIds = pending.map((t) => t.videoId);
-  collectionControllers.set(albumId, { abort: batchAbort, trackIds });
+  batchEntry.trackIds = trackIds;
   setCollectionBatch(albumId, {
     albumId,
     title: albumTitle,
@@ -773,14 +805,16 @@ export async function downloadAlbum(albumId: string, albumTitle: string, tracks:
   let completed = 0;
   let failed = 0;
 
+  const isBatchCurrent = () => !batchAbort.signal.aborted && collectionControllers.get(albumId)?.abort === batchAbort;
+
   const worker = async () => {
-    while (!batchAbort.signal.aborted) {
+    while (isBatchCurrent()) {
       const idx = nextIndex++;
       if (idx >= pending.length) return;
       const track = pending[idx]!;
       const alreadyDone = track.videoId in useDownloads.getState().downloaded;
       const ok = alreadyDone ? true : await downloadTrack(track, { signal: batchAbort.signal, silent: true });
-      if (batchAbort.signal.aborted) return;
+      if (!isBatchCurrent()) return;
       if (ok) completed++;
       else failed++;
       setCollectionBatch(albumId, {
@@ -798,8 +832,10 @@ export async function downloadAlbum(albumId: string, albumTitle: string, tracks:
     const workerCount = Math.min(ALBUM_DOWNLOAD_CONCURRENCY, pending.length);
     await Promise.all(Array.from({ length: workerCount }, () => worker()));
   } finally {
-    collectionControllers.delete(albumId);
-    setCollectionBatch(albumId, null);
+    if (collectionControllers.get(albumId)?.abort === batchAbort) {
+      collectionControllers.delete(albumId);
+      setCollectionBatch(albumId, null);
+    }
   }
 
   if (batchAbort.signal.aborted) {

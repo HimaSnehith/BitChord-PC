@@ -146,6 +146,15 @@ export function scheduleTransition(req: TransitionRequest): TransitionPlan {
   const fullEnergyPhrase = phraseAtOrAfter(toGrid, Math.max(introEnd, toGrid.downbeatSec));
   let mixInTrackTime = fullEnergyPhrase - durationSec * rate;
   if (mixInTrackTime < toGrid.downbeatSec) mixInTrackTime = toGrid.downbeatSec;
+  const clampedMixIn = clampMixIn(mixInTrackTime, toAnalysis, durationSec * rate, to.durationSec);
+  if (clampedMixIn < mixInTrackTime) {
+    // Pulled earlier for a short track: step back by whole phrases (or bars) so the incoming
+    // beats keep the phase this blend was planned on, rather than landing off the beat.
+    const over = mixInTrackTime - clampedMixIn;
+    const byPhrase = mixInTrackTime - Math.ceil(over / toGrid.phraseSec) * toGrid.phraseSec;
+    const byBar = mixInTrackTime - Math.ceil(over / toGrid.barSec) * toGrid.barSec;
+    mixInTrackTime = byPhrase >= 0 ? byPhrase : byBar >= 0 ? byBar : clampedMixIn;
+  }
 
   // --- schedule transport ---
   to.playAt({ ctxTime: t0, trackTime: mixInTrackTime, rate });
@@ -264,7 +273,8 @@ function scheduleFilterMix(
   }
 
   // the incoming track from its first downbeat (its intro is what a filter mix is for)
-  const mixInTrackTime = toGrid ? toGrid.downbeatSec : Math.min(toAnalysis.introEndSec ?? 0, 1);
+  const rawMixIn = toGrid ? toGrid.downbeatSec : Math.min(toAnalysis.introEndSec ?? 0, 1);
+  const mixInTrackTime = clampMixIn(rawMixIn, toAnalysis, durationSec, to.durationSec);
   to.playAt({ ctxTime: t0, trackTime: mixInTrackTime, rate: 1 });
   from.pauseAt(t0 + durationSec + 0.05);
   applyEqualPowerCross(from.gain.gain, to.gain.gain, t0, durationSec);
@@ -309,7 +319,7 @@ function scheduleFallback(req: TransitionRequest, earliest: number, reason: stri
   const ctx = from.ctx;
   const durationSec = 12;
   const t0 = earliest;
-  const mixInTrackTime = toAnalysis.introEndSec ?? 0;
+  const mixInTrackTime = clampMixIn(toAnalysis.introEndSec ?? 0, toAnalysis, durationSec, to.durationSec);
   to.playAt({ ctxTime: t0, trackTime: mixInTrackTime, rate: 1 });
   from.pauseAt(t0 + durationSec + 0.05);
   applyEqualPowerCross(from.gain.gain, to.gain.gain, t0, durationSec);
@@ -344,6 +354,19 @@ function applyEqualPowerCross(outParam: AudioParam, inParam: AudioParam, t0: num
   inParam.setValueAtTime(0, t0 - 0.02);
   outParam.setValueCurveAtTime(fadeOut, t0, durationSec);
   inParam.setValueCurveAtTime(fadeIn, t0, durationSec);
+}
+
+/**
+ * Never start the incoming track at or past its own mix-out window (e.g. short tracks
+ * or long quiet intros), which would trigger an immediate chain transition to the next song.
+ */
+function clampMixIn(mixIn: number, to: TrackAnalysis, blendInputSec: number, deckDurationSec: number): number {
+  const safe = Math.max(0, mixIn);
+  const knownDur = deckDurationSec > 0 ? deckDurationSec : to.durationSec;
+  if (knownDur <= 0) return safe;
+  const tailBoundary = to.outroStartSec && to.outroStartSec <= knownDur ? to.outroStartSec : knownDur;
+  const maxMixIn = Math.max(0, tailBoundary - blendInputSec - 15);
+  return Math.min(safe, maxMixIn);
 }
 
 /** Step the incoming deck's rate back to 1.0 in inaudible ~0.8% increments. */

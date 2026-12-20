@@ -38,7 +38,7 @@ export default function PlaybackSettingsPage() {
   const automixBars = usePlayer((s) => s.automixBars);
   const showNerdStats = usePlayer((s) => s.showNerdStats);
   const syncSong = usePlayer((s) => s.syncSong);
-  const { setAutoplay, setCrossfade, setAutomixBars, setShowNerdStats, setSyncSong } = usePlayer.getState();
+  const { setAutoplay, setCrossfade, setAutomix, setAutomixBars, setShowNerdStats, setSyncSong } = usePlayer.getState();
   const automixWarning = useTurnOnAutomix();
 
   const settings = useDesktopSettings();
@@ -111,6 +111,8 @@ export default function PlaybackSettingsPage() {
   // In a Listen Together party every track change is a straight cut (state/player.ts, syncPartyMixing).
   const inParty = useParty((state) => !!state.code);
   const mixingHeld = mixerBypassed || inParty;
+  // Automix overrides the crossfade length, so that row greys out while it is on.
+  const crossfadeHeld = mixingHeld || automix;
 
   const reloadForModeSwitch = () => {
     void import('@/state/player').then((m) => m.rebindAudioOutputMode());
@@ -129,7 +131,7 @@ export default function PlaybackSettingsPage() {
             onChange={setAutoplay}
           />
           <label
-            className={`${settingsUi.controlRow} ${mixingHeld ? 'cursor-not-allowed opacity-50 hover:bg-transparent' : ''}`}
+            className={`${settingsUi.controlRow} ${crossfadeHeld ? 'cursor-not-allowed opacity-50 hover:bg-transparent' : ''}`}
           >
             <span className={settingsUi.rowIcon} aria-hidden="true">
               <AudioLines size={18} />
@@ -138,21 +140,28 @@ export default function PlaybackSettingsPage() {
               <span>Crossfade</span>
               {mixerBypassed ? (
                 <span className={settingsUi.rowDetail}>Unavailable while Bit-Perfect DAC output is active</span>
+              ) : inParty ? (
+                <span className={settingsUi.rowDetail}>Off during a Listen Together party, so everyone changes track together</span>
               ) : (
-                inParty && <span className={settingsUi.rowDetail}>Off during a Listen Together party, so everyone changes track together</span>
+                automix && <span className={settingsUi.rowDetail}>Not used while Automix is on</span>
               )}
             </span>
-            <Select<number | 'automix'>
+            <Select<number>
               label="Crossfade"
-              value={automix ? 'automix' : crossfadeSec}
-              disabled={mixingHeld}
-              options={[
-                ...CROSSFADE_CHOICES.map((seconds) => ({ value: seconds, label: seconds === 0 ? 'Off' : `${seconds} seconds` })),
-                { value: 'automix', label: 'Automix' },
-              ]}
-              onChange={(value) => (value === 'automix' ? automixWarning.turnOn() : setCrossfade(value))}
+              value={crossfadeSec}
+              disabled={crossfadeHeld}
+              options={CROSSFADE_CHOICES.map((seconds) => ({ value: seconds, label: seconds === 0 ? 'Off' : `${seconds} seconds` }))}
+              onChange={setCrossfade}
             />
           </label>
+          <Toggle
+            label="Automix"
+            detail="Beat-matched DJ blends between songs. Overrides Crossfade."
+            icon={<AudioWaveform size={18} />}
+            checked={automix}
+            disabled={mixingHeld}
+            onChange={(on) => (on ? automixWarning.turnOn() : setAutomix(false))}
+          />
           {automixWarning.dialog}
           {automix && (
             <label

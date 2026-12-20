@@ -18,6 +18,16 @@ import type {
   Suggestions,
   Track,
 } from './types';
+import {
+  classifyRow,
+  hasArtistLink,
+  hasWatchTarget,
+  isEpisodeRow,
+  isWideThumbnail,
+  statedMusicVideoTypes,
+  type ClassifiedRow,
+  type PlayableNode,
+} from './videoType';
 
 // YouTube.js node → view model. Every function tolerates missing fields: a
 // node YouTube stops sending becomes an empty value, never a thrown error,
@@ -76,10 +86,58 @@ function thumbnailOf(node: { thumbnail?: unknown }): string | null {
   return largest(Array.isArray(t) ? t : t.contents);
 }
 
-function isWide(node: { thumbnail?: unknown }): boolean {
-  const t = node.thumbnail as { contents?: Thumb[] } | Thumb[] | null | undefined;
-  const first = (Array.isArray(t) ? t : t?.contents)?.[0];
-  return !!first && first.width > first.height * 1.2;
+/** The parser's own row type, when it stated one. */
+function rowTypeOf(itemType: string | undefined): 'song' | 'video' | null {
+  return itemType === 'song' || itemType === 'video' ? itemType : null;
+}
+
+/**
+ * A row YouTube.js could not bill to an artist, though its byline links one:
+ * non-music-track rows are parsed for their id and title only. Reads the
+ * channel links out of the row's own runs, in byline order.
+ */
+function creditedArtistsFromColumns(node: YTNodes.MusicResponsiveListItem): ArtistRef[] {
+  const out: ArtistRef[] = [];
+  const seen = new Set<string>();
+  for (const column of node.flex_columns ?? []) {
+    for (const run of column.title?.runs ?? []) {
+      if (!('endpoint' in run) || !run.endpoint) continue;
+      const browseId = (run.endpoint.payload as { browseId?: string } | undefined)?.browseId;
+      if (!browseId?.startsWith('UC') || seen.has(browseId)) continue;
+      const name = typeof run.text === 'string' ? run.text.trim() : '';
+      if (!name) continue;
+      seen.add(browseId);
+      out.push({ name, id: browseId });
+    }
+  }
+  return out;
+}
+
+/** Whether a mapped kind is a playable row whose song/video shape can still be read from metadata. */
+function isPlayableKind(kind: ItemKind): boolean {
+  return kind === 'song' || kind === 'video' || kind === 'episode' || kind === 'unknown';
+}
+
+/**
+ * A playable row's song/video/episode shape, from what it states; null for anything else.
+ * An 'unknown' row is read only when it has something to play ([requireWatch]), so a
+ * mood, genre or show card isn't turned into a song.
+ */
+function classifyPlayable(
+  node: PlayableNode,
+  base: ItemKind,
+  itemType: string | undefined,
+  requireWatch: boolean,
+): ClassifiedRow | null {
+  if (!isPlayableKind(base)) return null;
+  if (base === 'unknown' && requireWatch && !hasWatchTarget(node)) return null;
+  return classifyRow({
+    types: statedMusicVideoTypes(node),
+    episode: isEpisodeRow(node),
+    rowType: rowTypeOf(itemType),
+    podcastRow: base === 'episode' && !hasArtistLink(node),
+    wideArtwork: isWideThumbnail(node.thumbnail),
+  });
 }
 
 function explicitOf(badges: unknown): boolean {
@@ -137,8 +195,16 @@ export function mapResponsiveItem(node: YTNodes.MusicResponsiveListItem): MusicI
   const linked = linkOf(node.endpoint)?.browseId;
   const id = node.id ?? (linked?.startsWith('MPLAUC') ? linked.slice(4) : linked);
   if (!id) return null;
-  const kind = kindOf(node.item_type, id);
-  const artists = artistsOf(node.artists ?? node.authors ?? (node.author ? [node.author] : undefined));
+  const base = kindOf(node.item_type, id);
+  // A playable row's type can be wrong or absent while YouTube's own metadata
+  // still says what it is (a square music-video still, a podcast-typed music
+  // upload). Only rows that are actually playable are reclassified.
+  const classified = classifyPlayable(node, base, node.item_type, true);
+  const kind = classified ?? base;
+  const statedArtists = artistsOf(node.artists ?? node.authors ?? (node.author ? [node.author] : undefined));
+  // Non-music-track rows are parsed for their id and title only; a
+  // podcast-typed music upload still links its artist in the byline runs.
+  const artists = statedArtists.length ? statedArtists : creditedArtistsFromColumns(node);
   const album: AlbumRef | null = node.album ? { name: node.album.name, id: node.album.id ?? null } : null;
   const title = (kind === 'artist' ? node.name : undefined) ?? node.title ?? node.name ?? '';
   return {
@@ -149,7 +215,9 @@ export function mapResponsiveItem(node: YTNodes.MusicResponsiveListItem): MusicI
     artists,
     album,
     thumbnail: thumbnailOf(node),
-    wide: kind === 'video' || isWide(node),
+    // Metadata wins over art: a square music-video still is still a video,
+    // and a widescreen catalogue still is still a song.
+    wide: classified ? classified === 'video' : kind === 'video' || isWideThumbnail(node.thumbnail),
     durationSec: node.duration?.seconds ?? null,
     explicit: explicitOf(node.badges),
   };
@@ -158,7 +226,9 @@ export function mapResponsiveItem(node: YTNodes.MusicResponsiveListItem): MusicI
 export function mapTwoRowItem(node: YTNodes.MusicTwoRowItem): MusicItem | null {
   const id = node.id ?? linkOf(node.endpoint)?.browseId ?? (node.endpoint?.payload as { videoId?: string })?.videoId;
   if (!id) return null;
-  const kind = kindOf(node.item_type, id);
+  const base = kindOf(node.item_type, id);
+  const classified = classifyPlayable(node, base, node.item_type, true);
+  const kind = classified ?? base;
   const artists = artistsOf(node.artists ?? (node.author ? [node.author] : undefined));
   return {
     kind,
@@ -168,7 +238,7 @@ export function mapTwoRowItem(node: YTNodes.MusicTwoRowItem): MusicItem | null {
     artists,
     album: null,
     thumbnail: thumbnailOf(node),
-    wide: isWide(node),
+    wide: classified ? classified === 'video' : kind === 'video' || isWideThumbnail(node.thumbnail),
     durationSec: null,
     explicit: explicitOf(node.badges),
   };
@@ -184,21 +254,28 @@ export function mapItem(node: unknown): MusicItem | null {
 export function mapTrack(node: unknown): Track | null {
   const n = node as YTNodes.MusicResponsiveListItem;
   if ((n as unknown as AnyNode)?.type !== 'MusicResponsiveListItem' || !n.id) return null;
-  if (n.item_type && n.item_type !== 'song' && n.item_type !== 'video') return null;
+  const base = kindOf(n.item_type, n.id);
+  const classified = classifyPlayable(n, base, n.item_type, false);
+  if (!classified) return null;
+  // A real podcast episode is listened to, not queued as a song. An
+  // artist-linked upload stamped PODCAST_EPISODE is a music video and stays.
+  if (classified === 'episode') return null;
   const index = Number.parseInt(text(n.index), 10);
   const plays = n.flex_columns
     ?.map((c) => text(c.title))
     .find((t) => /\b(plays|views)$/i.test(t));
+  const statedArtists = artistsOf(n.artists ?? n.authors);
   return {
     videoId: n.id,
     title: n.title ?? '',
-    artists: artistsOf(n.artists ?? n.authors),
+    artists: statedArtists.length ? statedArtists : creditedArtistsFromColumns(n),
     album: n.album ? { name: n.album.name, id: n.album.id ?? null } : null,
     durationSec: n.duration?.seconds ?? null,
     explicit: explicitOf(n.badges),
     thumbnail: thumbnailOf(n),
     index: Number.isFinite(index) ? index : null,
     plays: plays ?? n.views ?? null,
+    video: classified === 'video',
     ...menuActions(n.menu),
   };
 }
@@ -252,172 +329,52 @@ function layoutFor(items: MusicItem[], fromList: boolean): ShelfLayout {
   return 'square';
 }
 
-/**
- * Text out of a parsed YouTube.js value, including the dynamically generated
- * nodes YouTube.js makes for renderers it doesn't know (view models): those
- * carry Text instances and plain `text`/`runs` objects in the same places.
- */
-function anyText(value: unknown): string {
-  if (typeof value === 'string') return value.trim();
-  if (!value || typeof value !== 'object') return '';
-  const o = value as Record<string, unknown>;
-  if (typeof o.text === 'string') return o.text.trim();
-  if (Array.isArray(o.runs)) {
-    return o.runs
-      .map((run) => (run && typeof run === 'object' ? String((run as { text?: unknown }).text ?? '') : ''))
-      .join('')
-      .trim();
-  }
-  if (typeof o.simpleText === 'string') return o.simpleText.trim();
-  if (typeof o.content === 'string') return o.content.trim();
-  if (typeof o.toString === 'function' && o.toString !== Object.prototype.toString) {
-    const rendered = o.toString();
-    if (rendered && rendered !== '[object Object]') return rendered.trim();
-  }
-  return '';
-}
-
-const SHELF_ITEM_TYPES = new Set(['MusicTwoRowItem', 'MusicResponsiveListItem', 'MusicMultiRowListItem', 'MusicNavigationButton']);
-
-/** Maps the known items nested anywhere inside a shelf shape, whatever it is called. */
-function shelfItems(node: unknown): { items: MusicItem[]; fromList: boolean } {
-  const items: MusicItem[] = [];
-  const seen = new WeakSet<object>();
-  const ids = new Set<string>();
-  let firstItemType: unknown = null;
-  const walk = (value: unknown, depth: number) => {
-    if (!value || typeof value !== 'object' || depth > 10 || seen.has(value)) return;
-    seen.add(value);
-    if (Array.isArray(value)) {
-      for (const entry of value) walk(entry, depth + 1);
-      return;
-    }
-    const type = (value as { type?: unknown }).type;
-    if (type === 'MusicTwoRowItem' || type === 'MusicResponsiveListItem') {
-      const item = mapItem(value);
-      if (item && !ids.has(`${item.kind}:${item.id}`)) {
-        ids.add(`${item.kind}:${item.id}`);
-        if (!items.length) firstItemType = type;
-        items.push(item);
-      }
-      return;
-    }
-    for (const entry of Object.values(value as Record<string, unknown>)) walk(entry, depth + 1);
-  };
-  walk(node, 0);
-  return { items, fromList: firstItemType === 'MusicResponsiveListItem' };
-}
-
-/** The first non-empty text stored under one of [keys] inside [root], skipping item nodes. */
-function shelfText(root: unknown, keys: readonly string[]): string {
-  const seen = new WeakSet<object>();
-  let found = '';
-  const walk = (value: unknown, depth: number) => {
-    if (found || !value || typeof value !== 'object' || depth > 8 || seen.has(value)) return;
-    seen.add(value);
-    if (Array.isArray(value)) {
-      for (const entry of value) walk(entry, depth + 1);
-      return;
-    }
-    const o = value as Record<string, unknown>;
-    if (typeof o.type === 'string' && SHELF_ITEM_TYPES.has(o.type)) return;
-    for (const key of keys) {
-      if (!(key in o)) continue;
-      const candidate = anyText(o[key]);
-      if (candidate) {
-        found = candidate;
-        return;
-      }
-    }
-    for (const [key, entry] of Object.entries(o)) {
-      if (keys.includes(key) || key === 'contents' || key === 'items') continue;
-      walk(entry, depth + 1);
-      if (found) return;
-    }
-  };
-  walk(root, 0);
-  return found;
-}
-
-/** The "See all" browse link in a shelf's header, for shelf shapes we don't know by name. */
-function shelfSeeAll(root: unknown): BrowseLink | null {
-  const seen = new WeakSet<object>();
-  let found: BrowseLink | null = null;
-  const walk = (value: unknown, depth: number) => {
-    if (found || !value || typeof value !== 'object' || depth > 8 || seen.has(value)) return;
-    seen.add(value);
-    if (Array.isArray(value)) {
-      for (const entry of value) walk(entry, depth + 1);
-      return;
-    }
-    const o = value as Record<string, unknown>;
-    if (typeof o.type === 'string' && SHELF_ITEM_TYPES.has(o.type)) return;
-    const link = linkOf(o.endpoint);
-    if (link) {
-      found = link;
-      return;
-    }
-    for (const [key, entry] of Object.entries(o)) {
-      if (key === 'endpoint' || key === 'contents' || key === 'items') continue;
-      walk(entry, depth + 1);
-      if (found) return;
-    }
-  };
-  walk(root, 0);
-  return found;
-}
-
-function shelfHeader(node: Record<string, unknown>): unknown {
-  if (node.header && typeof node.header === 'object') return node.header;
-  for (const [key, value] of Object.entries(node)) {
-    if (/header/i.test(key) && value && typeof value === 'object') return value;
-  }
-  return node;
+function mapShelfItems(
+  raw: readonly unknown[],
+  title: string,
+  strapline: string | null,
+  seeAll: BrowseLink | null,
+  fromList = (raw[0] as AnyNode | undefined)?.type === 'MusicResponsiveListItem',
+): Shelf | null {
+  const items = raw.map(mapItem).filter((i): i is MusicItem => !!i);
+  if (!items.length || !title) return null;
+  return { title, strapline, layout: layoutFor(items, fromList), items, seeAll };
 }
 
 export function mapShelf(node: unknown): Shelf | null {
   const n = node as AnyNode;
   if (n?.type === 'MusicCarouselShelf') {
     const shelf = n as unknown as YTNodes.MusicCarouselShelf;
-    const items = shelf.contents.map(mapItem).filter((i): i is MusicItem => !!i);
-    if (!items.length) return null;
-    const fromList = shelf.contents[0]?.type === 'MusicResponsiveListItem';
-    return {
-      title: text(shelf.header?.title),
-      strapline: text(shelf.header?.strapline) || null,
-      layout: layoutFor(items, fromList),
-      items,
-      seeAll: linkOf(shelf.header?.more_content?.endpoint),
-    };
+    return mapShelfItems(
+      shelf.contents,
+      text(shelf.header?.title),
+      text(shelf.header?.strapline) || null,
+      linkOf(shelf.header?.more_content?.endpoint),
+    );
   }
   if (n?.type === 'MusicShelf') {
     const shelf = n as unknown as YTNodes.MusicShelf;
-    const items = shelf.contents.map(mapItem).filter((i): i is MusicItem => !!i);
-    if (!items.length) return null;
-    return {
-      title: text(shelf.title),
-      strapline: null,
-      layout: layoutFor(items, true),
-      items,
-      seeAll: linkOf(shelf.endpoint) ?? linkOf(shelf.bottom_button?.endpoint),
-    };
+    return mapShelfItems(
+      shelf.contents,
+      text(shelf.title),
+      null,
+      linkOf(shelf.endpoint) ?? linkOf(shelf.bottom_button?.endpoint),
+      true,
+    );
   }
-  // Unknown shelf renderers/view models (MusicGridCarouselShelfView, ...):
-  // keep the shelf as long as it holds the usual items, and read its header
-  // generically instead of failing the whole feed.
-  if (!n || typeof n !== 'object' || typeof n.type !== 'string') return null;
-  const { items, fromList } = shelfItems(n);
-  if (!items.length) return null;
-  const header = shelfHeader(n as Record<string, unknown>);
-  const title = shelfText(header, ['title', 'header_title']) || shelfText(n, ['title']);
-  if (!title) return null;
-  return {
-    title,
-    strapline: shelfText(header, ['strapline', 'strapline_text', 'subtitle']) || null,
-    layout: layoutFor(items, fromList),
-    items,
-    seeAll: shelfSeeAll(header),
-  };
+  if (n?.type === 'MusicGridCarouselShelfView' || n?.type === 'GridShelfView') {
+    const raw = Array.isArray(n.contents) ? n.contents : Array.isArray(n.items) ? n.items : [];
+    const header = n.header as
+      | { title?: TextLike | string; headline?: TextLike | string; strapline?: TextLike | string; more_content?: { endpoint?: unknown } }
+      | undefined;
+    return mapShelfItems(
+      raw,
+      text(header?.title) || text(header?.headline),
+      text(header?.strapline) || null,
+      linkOf(header?.more_content?.endpoint),
+    );
+  }
+  return null;
 }
 
 export function mapShelves(sections: readonly unknown[] | undefined): Shelf[] {
@@ -428,6 +385,54 @@ export function mapShelves(sections: readonly unknown[] | undefined): Shelf[] {
 
 export function mapHome(feed: Pick<YTMusic.HomeFeed, 'sections'>): Shelf[] {
   return mapShelves(feed.sections);
+}
+
+export interface HomePageResult {
+  shelves: Shelf[];
+  continuation: string | null;
+}
+
+/**
+ * Extracts shelves and continuation from a parsed `FEmusic_home` browse response
+ * directly instead of `YTMusic.HomeFeed`, whose `.as(MusicCarouselShelf, ...)`
+ * throws whenever YouTube Music includes newer shelf nodes such as
+ * `MusicGridCarouselShelfView`.
+ */
+export function mapHomeResponse(response: unknown): HomePageResult {
+  const r = response as {
+    contents?: { is_node?: boolean; item?: () => AnyNode };
+    contents_memo?: Map<string, unknown[]>;
+    continuation_contents?: { contents?: unknown[]; continuation?: string | null };
+    continuation_contents_memo?: Map<string, unknown[]>;
+  } | null | undefined;
+
+  const resolve = (raw: unknown, memo: Map<string, unknown[]> | undefined, continuation: unknown): HomePageResult => {
+    const token = typeof continuation === 'string' && continuation ? continuation : null;
+    const shelves = mapShelves(Array.isArray(raw) ? raw : []);
+    if (shelves.length || !memo) return { shelves, continuation: token };
+    const fallback = [...(memo.get('MusicCarouselShelf') ?? []), ...(memo.get('MusicShelf') ?? [])];
+    return { shelves: fallback.length ? mapShelves(fallback) : [], continuation: token };
+  };
+
+  if (r?.continuation_contents) {
+    return resolve(r.continuation_contents.contents, r.continuation_contents_memo, r.continuation_contents.continuation);
+  }
+
+  const root = r?.contents?.is_node ? r.contents.item?.() : undefined;
+  let sectionList: (AnyNode & { contents?: unknown[]; continuation?: string | null }) | undefined;
+  if (root?.type === 'SingleColumnBrowseResults') {
+    const tabs = (root.tabs as AnyNode[] | undefined) ?? [];
+    const selected = tabs.find((t) => t.selected === true) ?? tabs[0];
+    const content = selected?.content as AnyNode | undefined;
+    if (content?.type === 'SectionList') sectionList = content;
+  } else if (root?.type === 'SectionList') {
+    sectionList = root;
+  }
+  sectionList ??= r?.contents_memo?.get('SectionList')?.[0] as
+    | (AnyNode & { contents?: unknown[]; continuation?: string | null })
+    | undefined;
+
+  return resolve(sectionList?.contents, r?.contents_memo, sectionList?.continuation);
 }
 
 /** The "Add to Library" toggle among a header's buttons: a ToggleButton whose endpoint likes a playlist. */
@@ -533,7 +538,18 @@ export function mapSearch(search: { contents?: readonly unknown[] | null }): Sea
       const id = link?.browseId ?? videoId;
       if (id) {
         const subtitle = text(card.subtitle);
-        const kind = kindOf(/^Artist/i.test(subtitle) ? 'artist' : /^Album|^Single|^EP/i.test(subtitle) ? 'album' : /^Playlist/i.test(subtitle) ? 'playlist' : videoId ? (/^Video/i.test(subtitle) ? 'video' : 'song') : undefined, id);
+        const base = kindOf(/^Artist/i.test(subtitle) ? 'artist' : /^Album|^Single|^EP/i.test(subtitle) ? 'album' : /^Playlist/i.test(subtitle) ? 'playlist' : videoId ? (/^Video/i.test(subtitle) ? 'video' : 'song') : undefined, id);
+        // Only a song or video card is read again: one the subtitle bills as an
+        // artist, album or playlist keeps that kind, even with a watch endpoint.
+        const classified = videoId && (base === 'song' || base === 'video')
+          ? classifyRow({
+              types: statedMusicVideoTypes(card),
+              episode: isEpisodeRow(card),
+              rowType: /^Video/i.test(subtitle) ? 'video' : null,
+              wideArtwork: isWideThumbnail(card.thumbnail),
+            })
+          : null;
+        const kind = classified ?? base;
         const item: MusicItem = {
           kind,
           id,
@@ -542,7 +558,7 @@ export function mapSearch(search: { contents?: readonly unknown[] | null }): Sea
           artists: [],
           album: null,
           thumbnail: thumbnailOf(card),
-          wide: false,
+          wide: classified ? classified === 'video' : false,
           durationSec: null,
           explicit: explicitOf(card.subtitle_badges),
         };

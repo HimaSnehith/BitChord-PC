@@ -89,7 +89,14 @@ export const DEFAULT_DISCORD_OPTIONS: DiscordPresenceOptions = {
 
 interface DiscordOptionsStore {
   options: DiscordPresenceOptions;
+  /**
+   * The phone's "Show audio quality" (DiscordScreen): the measured premium-format
+   * line on the presence card. Kept beside the card's options, not in them, as on
+   * the phone, where it is its own setting (AppSettings.discordShowAudioQuality).
+   */
+  showAudioQuality: boolean;
   set: (change: Partial<DiscordPresenceOptions>) => void;
+  setShowAudioQuality: (show: boolean) => void;
   reset: () => void;
 }
 
@@ -97,8 +104,10 @@ export const useDiscordOptions = create<DiscordOptionsStore>()(
   persist(
     (set) => ({
       options: DEFAULT_DISCORD_OPTIONS,
+      showAudioQuality: true,
       set: (change) => set((s) => ({ options: { ...s.options, ...change } })),
-      reset: () => set({ options: DEFAULT_DISCORD_OPTIONS }),
+      setShowAudioQuality: (showAudioQuality) => set({ showAudioQuality }),
+      reset: () => set({ options: DEFAULT_DISCORD_OPTIONS, showAudioQuality: true }),
     }),
     { name: 'bitchord:discord', version: 1 },
   ),

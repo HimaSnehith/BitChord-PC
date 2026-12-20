@@ -302,6 +302,11 @@ export class ConnectManager {
       if (error instanceof HandshakeError && error.code === 'unpaired' && candidate.id) {
         this.phones = this.phones.filter((p) => p.id !== candidate.id);
         this.savePhones();
+      } else if (candidate.via !== 'gateway') {
+        // A gateway is only a guess and misses on every scan; a phone that
+        // answered mDNS (or where one was before) failing to connect is the
+        // thing worth seeing, and it used to vanish without a trace.
+        console.warn(`BitChord: Connect could not reach ${candidate.host}:${candidate.port} (${candidate.via}):`, error);
       }
     } finally {
       this.dialling.delete(key);

@@ -156,6 +156,13 @@ export interface DiscordNowPlaying {
   positionMs: number;
   durationMs: number;
   playbackRate: number;
+  /**
+   * The measured audio-quality line, when the stream is a premium format:
+   * "Hi-Res Lossless · FLAC · 4608 kbps · 24-bit · 96 kHz · Stereo".
+   * Built by the page (DiscordAudioQuality.kt's equivalent), never by the
+   * extension, and null for ordinary lossy streams.
+   */
+  audioQuality: string | null;
 }
 
 /** An addon request (desktop only). `auth` sends BitChord's token and proof (addon auth). */

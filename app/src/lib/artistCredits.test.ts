@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { artistCredits, creditSegments, isExactArtistMatch } from './artistCredits';
+import { artistCredits, artistOpenTarget, creditSegments, isExactArtistMatch, openableArtists } from './artistCredits';
 
 // The phone's cases (app/src/test/…/ArtistCreditsTest.kt), so the two agree.
 const split = (line: string) => artistCredits(line, []);
@@ -99,5 +99,82 @@ describe('isExactArtistMatch', () => {
     expect(isExactArtistMatch('Мата', 'Мата')).toBe(true);
     expect(isExactArtistMatch('Мета', 'Мата')).toBe(false);
     expect(isExactArtistMatch('', '  ')).toBe(false);
+  });
+});
+
+describe('openableArtists', () => {
+  it('keeps every credited artist in byline order', () => {
+    const artists = openableArtists([
+      { name: 'A', id: 'UC_A' },
+      { name: 'B', id: 'UC_B' },
+      { name: 'C', id: 'UC_C' },
+    ]);
+    expect(artists.map((a) => a.name)).toEqual(['A', 'B', 'C']);
+    expect(artists.map((a) => a.id)).toEqual(['UC_A', 'UC_B', 'UC_C']);
+  });
+
+  it('folds two spellings of one artist, keeping the first spelling and any channel', () => {
+    const artists = openableArtists([
+      { name: 'Beyonce', id: null },
+      { name: 'BEYONCÉ', id: 'UC_BEYONCE' },
+    ]);
+    expect(artists).toEqual([{ name: 'Beyonce', id: 'UC_BEYONCE' }]);
+  });
+
+  it('keeps two artists of one name on different channels apart', () => {
+    expect(openableArtists([{ name: 'Low', id: 'UC_1' }, { name: 'low', id: 'UC_2' }])).toEqual([
+      { name: 'Low', id: 'UC_1' },
+      { name: 'low', id: 'UC_2' },
+    ]);
+  });
+
+  it('keeps a name-only credit, which artistPageFor can still resolve', () => {
+    expect(openableArtists([{ name: 'A', id: 'UC_A' }, { name: 'B', id: null }])).toEqual([
+      { name: 'A', id: 'UC_A' },
+      { name: 'B', id: null },
+    ]);
+  });
+
+  it('drops blank names and returns nothing for an empty byline', () => {
+    expect(openableArtists([{ name: '   ', id: 'UC_X' }])).toEqual([]);
+    expect(openableArtists([])).toEqual([]);
+  });
+});
+
+describe('artistOpenTarget', () => {
+  it('opens a single credited artist directly', () => {
+    expect(artistOpenTarget([{ name: 'Solo', id: 'UC_SOLO' }])).toEqual({
+      artists: [{ name: 'Solo', id: 'UC_SOLO' }],
+      pick: false,
+    });
+  });
+
+  it('asks for a picker when more than one artist is credited', () => {
+    const target = artistOpenTarget([
+      { name: 'A', id: 'UC_A' },
+      { name: 'B', id: 'UC_B' },
+    ]);
+    expect(target?.pick).toBe(true);
+    expect(target?.artists.map((a) => a.id)).toEqual(['UC_A', 'UC_B']);
+  });
+
+  it('hides the row when no credit names an artist', () => {
+    expect(artistOpenTarget([{ name: ' ', id: null }])).toBeNull();
+    expect(artistOpenTarget([])).toBeNull();
+  });
+
+  it('offers a picker for a single unlinked byline once it is split into credits', () => {
+    const target = artistOpenTarget(artistCredits('', [{ name: 'Artist A & Artist B', id: null }]));
+    expect(target?.pick).toBe(true);
+    expect(target?.artists.map((a) => a.name)).toEqual(['Artist A', 'Artist B']);
+  });
+
+  it('counts a name-only credit as a second artist rather than dropping it', () => {
+    const target = artistOpenTarget([
+      { name: 'A', id: 'UC_A' },
+      { name: 'B', id: null },
+    ]);
+    expect(target?.pick).toBe(true);
+    expect(target?.artists[1]).toEqual({ name: 'B', id: null });
   });
 });

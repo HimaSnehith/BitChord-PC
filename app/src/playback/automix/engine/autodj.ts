@@ -15,6 +15,7 @@ import type { Deck } from './deck';
 import type { Candidate } from './selector';
 import { scheduleTransition, plannedBars, MIN_GRID_CONFIDENCE, type TransitionPlan } from './transition-scheduler';
 import { asOutgoing, gridOf, phraseAtOrBefore } from './grid';
+import { audioState, trace } from './trace';
 import type { LoopDeck } from './loopDeck';
 import {
   IN_REGION_SEC,
@@ -299,6 +300,7 @@ export class AutoDJ {
         const handoffAt = this.loopTimes?.handoffAt ?? this.plan.t0 + this.plan.durationSec / 2;
         if (!this.blend.handedOff && now >= handoffAt) {
           this.blend.handedOff = true;
+          trace(`HANDOFF now=${now.toFixed(2)} handoffAt=${handoffAt.toFixed(2)}`, `from ${audioState(this.blend.from.audio)}`, `to ${audioState(this.blend.to.audio)}`);
           this.host.handoff();
         }
         if (now > this.plan.t0 + this.plan.durationSec + 0.3) this.completeTransition();
@@ -344,24 +346,43 @@ export class AutoDJ {
       // aren't ready in time the song plays to its end and crossfades there
       // (a stub has no grid and no outro, so AutoMix's fallback lands at the
       // last 12 s) rather than cutting away mid-song.
-      this.bothAnalyzed = this.currentAnalysis() !== null && analyzer.get(queued.videoId) !== null;
+      const rawCurrent = this.currentAnalysis();
+      const liveDur = front.durationSec;
+      if (!rawCurrent && liveDur <= 1) {
+        // Audio element hasn't reported a valid duration yet; never treat it as a 0s track.
+        this.window = null;
+        this.push();
+        return;
+      }
+      const currentTruncated = Boolean(rawCurrent && liveDur > 15 && rawCurrent.durationSec < liveDur - 15);
+      const validCurrent = currentTruncated ? null : rawCurrent;
+      const nextAnalysis = analyzer.get(queued.videoId);
+      this.bothAnalyzed = validCurrent !== null && nextAnalysis !== null;
       const cur = asOutgoing(
-        this.bothAnalyzed ? this.currentAnalysis()! : stubAnalysis(playing, front.durationSec),
+        this.bothAnalyzed
+          ? validCurrent!
+          : stubAnalysis(playing, liveDur > 1 ? liveDur : (validCurrent?.durationSec ?? 0)),
       );
       if (this.bothAnalyzed && !this.loopPlan && this.trackRemaining() < LOOP_PREPARE_SEC) {
-        void this.prepareLoopMix(cur, analyzer.get(queued.videoId)!);
+        void this.prepareLoopMix(cur, nextAnalysis!);
       }
       const remaining = this.timeToMixOut(cur);
       if (!this.bothAnalyzed) this.window = null;
 
       if (this.nextKey && this.nextLoadedKey !== this.nextKey && remaining < PRELOAD_WINDOW_SEC) {
         await this.loadNext(this.nextKey);
+        if (this.state !== 'playing' || this.host.current()?.videoId !== this.currentKey || this.host.next()?.videoId !== this.nextKey) {
+          this.push();
+          return;
+        }
       }
 
+      const remainingNow = this.timeToMixOut(cur);
+      if (!this.bothAnalyzed) this.window = null;
       const ready = this.nextKey !== null && this.nextLoadedKey === this.nextKey;
-      if (ready && remaining < SCHEDULE_WINDOW_SEC && this.loopPlan) {
+      if (ready && remainingNow < SCHEDULE_WINDOW_SEC && this.loopPlan) {
         await this.scheduleLoop(cur);
-      } else if (ready && remaining < SCHEDULE_WINDOW_SEC) {
+      } else if (ready && remainingNow < SCHEDULE_WINDOW_SEC) {
         this.scheduleBlend(cur, false);
       } else if (ready && this.trackRemaining() < EMERGENCY_REMAINING_SEC) {
         this.scheduleBlend(cur, true);
@@ -376,20 +397,21 @@ export class AutoDJ {
   private timeToMixOut(cur: TrackAnalysis): number {
     const front = this.host.front();
     const now = this.host.ctx.currentTime;
-    const pos = front.expectedTrackTime ?? 0;
+    const pos = Math.max(0, front.expectedTrackTime ?? front.reportedTrackTime);
     if (this.loopPlan && this.loopPlan.out.loop[0] > pos + 1) {
       // the loop mix starts where the outgoing loop does; that's the stretch the seek bar shows
       const [start, end] = this.loopPlan.out.loop;
       this.window = { videoId: cur.fileKey, startSec: start, endSec: end };
       this.beatSec = this.loopPlan.out.beatSec;
       const t0 = front.timeline.ctxTimeAt(start, now);
-      return t0 === null ? 0 : Math.max(0, t0 - now);
+      const rate = front.timeline.rateAt(now) || 1;
+      return t0 === null ? Math.max(0, (start - pos) / rate) : Math.max(0, t0 - now);
     }
     if (this.loopPlan) this.loopPlan = null; // the playhead went past it
     const grid = gridOf(cur);
     if (!grid || cur.gridConfidence < MIN_GRID_CONFIDENCE) {
-      const target = (cur.outroStartSec ?? cur.durationSec) - 12;
-      this.window = { videoId: cur.fileKey, startSec: Math.max(0, target), endSec: Math.max(0, target) + 12 };
+      const target = Math.max(0, (cur.outroStartSec ?? cur.durationSec) - 12);
+      this.window = { videoId: cur.fileKey, startSec: target, endSec: target + 12 };
       this.beatSec = null;
       return Math.max(0, target - pos);
     }
@@ -401,17 +423,18 @@ export class AutoDJ {
     const blendOutputSec = bars * 4 * (60 / effBpm);
     const blendInputSec = blendOutputSec * outRate;
     let mixOut = phraseAtOrBefore(grid, (cur.outroStartSec ?? cur.durationSec) - blendInputSec);
-    mixOut = Math.min(mixOut, phraseAtOrBefore(grid, cur.durationSec - blendInputSec - grid.barSec));
+    mixOut = Math.max(0, Math.min(mixOut, phraseAtOrBefore(grid, cur.durationSec - blendInputSec - grid.barSec)));
     this.window = { videoId: cur.fileKey, startSec: mixOut, endSec: mixOut + blendInputSec };
     this.beatSec = grid.beatSec / outRate;
     const t0 = front.timeline.ctxTimeAt(mixOut, now);
-    return t0 === null ? 0 : Math.max(0, t0 - now);
+    return t0 === null ? Math.max(0, (mixOut - pos) / outRate) : Math.max(0, t0 - now);
   }
 
   private trackRemaining(): number {
     const front = this.host.front();
-    const pos = front.expectedTrackTime ?? 0;
-    return front.durationSec - pos;
+    if (front.durationSec <= 1) return Infinity;
+    const pos = Math.max(0, front.expectedTrackTime ?? front.reportedTrackTime);
+    return Math.max(0, front.durationSec - pos);
   }
 
   private async loadNext(videoId: string): Promise<void> {
@@ -452,6 +475,11 @@ export class AutoDJ {
     this.beatSec = grid ? grid.beatSec / outRate : null;
     this.state = 'scheduled';
     this.onTransition?.(cur, next, this.plan, this.transitionBars);
+    trace(
+      `BLEND planned (${this.plan.style}${this.plan.reason ? `: ${this.plan.reason}` : ''}): mixOut=${this.plan.mixOutTrackTime.toFixed(2)} mixIn=${this.plan.mixInTrackTime.toFixed(2)} rate=${this.plan.rate.toFixed(3)} duration=${this.plan.durationSec.toFixed(2)} t0=${this.plan.t0.toFixed(2)}`,
+      `front ${audioState(from.audio)}`,
+      `back ${audioState(to.audio)}`,
+    );
   }
 
   /**
@@ -521,6 +549,12 @@ export class AutoDJ {
     }
     const [outDeck, inDeck] = this.loopDecks;
     const times = scheduleLoopMix(plan, outDeck, inDeck, t0);
+    trace(
+      `LOOP planned: out=${plan.out.key}@${plan.out.loop.map((s) => s.toFixed(1))} in=${plan.in.key}@${plan.in.loop.map((s) => s.toFixed(1))} fold=${plan.fold}`,
+      `t0=${t0.toFixed(2)} (now=${now.toFixed(2)}) releaseAt=${times.releaseAt.toFixed(2)} elementAt=${times.elementAt.toFixed(2)} elementTrackTime=${times.elementTrackTime.toFixed(2)} handoffAt=${times.handoffAt.toFixed(2)}`,
+      `front ${audioState(from.audio)}`,
+      `back ${audioState(to.audio)}`,
+    );
     this.host.hold(true);
 
     // the outgoing element hands its sound to the deck at the loop start, then pauses
@@ -558,6 +592,13 @@ export class AutoDJ {
 
   private completeTransition(): void {
     const blend = this.blend;
+    if (blend) {
+      trace(
+        `COMPLETE now=${this.host.ctx.currentTime.toFixed(2)} loop=${this.loopTimes !== null}`,
+        `from ${audioState(blend.from.audio)}`,
+        `to ${audioState(blend.to.audio)}`,
+      );
+    }
     if (blend && this.loopTimes && this.loopDecks) {
       for (const d of this.loopDecks) d.unload();
       this.loopTimes = null;
@@ -573,7 +614,6 @@ export class AutoDJ {
       // releases itself once that is played out
       this.settling = blend.to;
       releaseWhenSettled(blend.to, () => this.settling === blend.to);
-      this.host.finished();
     }
     if (this.currentKey) this.history.unshift(this.currentKey);
     if (this.nextKey) this.history.unshift(this.nextKey);
@@ -587,6 +627,7 @@ export class AutoDJ {
     this.candidates = [];
 
     this.state = 'playing';
+    if (blend) this.host.finished();
   }
 
   private push(): void {

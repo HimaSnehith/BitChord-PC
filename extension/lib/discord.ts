@@ -403,6 +403,13 @@ export async function buildPresence(token: string, track: DiscordNowPlaying, opt
   const art = track.artworkUrl?.startsWith('http') ? track.artworkUrl : null;
   // An unreachable mirror keeps the raw URL, as RpcImage.ExternalImage does.
   const largeImage = art ? ((await externalAsset(token, art)) ?? art) : null;
+  const assets =
+    largeImage || track.audioQuality
+      ? {
+          ...(largeImage && { large_image: largeImage }),
+          ...(track.audioQuality && { large_text: track.audioQuality }),
+        }
+      : undefined;
   return {
     activities: [
       {
@@ -417,12 +424,15 @@ export async function buildPresence(token: string, track: DiscordNowPlaying, opt
           start: Math.round(now - track.positionMs / rate),
           end: Math.round(now + Math.max(0, track.durationMs - track.positionMs) / rate),
         },
-        assets: { large_image: largeImage, small_image: null, large_text: null, small_text: null },
+        // The card's optional third information line, as on the phone
+        // (DiscordRPC.updateSong): the page measured the stream and sends the
+        // line only for a premium format, so ordinary lossy streams stay bare.
+        ...(assets && { assets }),
         ...(buttons.length && {
           buttons: buttons.map(([label]) => label),
           metadata: { button_urls: buttons.map(([, url]) => url) },
-          application_id: APPLICATION_ID,
         }),
+        ...((buttons.length > 0 || !!assets) && { application_id: APPLICATION_ID }),
         url: null,
       },
     ],

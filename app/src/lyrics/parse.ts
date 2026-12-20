@@ -104,7 +104,7 @@ function mergeIntoWords(pieces: Piece[]): LyricWord[] {
   const flush = () => {
     const text = current.trim();
     current = '';
-    if (text && timed) words.push({ startMs: start, endMs: end, text, syllables: normalizedSyllables(syllables, text.length) });
+    if (text && timed) words.push({ startMs: start, endMs: end, text, syllables: normalizedSyllables(syllables, text) });
     syllables = [];
     timed = false;
   };
