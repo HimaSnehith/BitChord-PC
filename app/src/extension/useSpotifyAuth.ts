@@ -88,3 +88,39 @@ export function useRefreshSpotifyAuth() {
 export function openSpotifySignIn(): void {
   void detected()?.bridge.call('spotify.signIn', {});
 }
+
+/**
+ * Signs in afresh when the session Spotify has stopped accepting is still
+ * there: Retry would only read it again. Disconnecting drops it (the desktop
+ * app forgets Spotify's cookies), then Spotify's own login opens.
+ */
+async function signInAgain(): Promise<SpotifyAuthState> {
+  const extension = detected();
+  if (!extension) throw new Error('The extension is not installed');
+  await extension.bridge.call('spotify.setConnected', { connected: false });
+  const state = await extension.bridge.call('spotify.setConnected', { connected: true });
+  adopt(state);
+  await extension.bridge.call('spotify.signIn', {});
+  return state;
+}
+
+export type SpotifyAction = { label: string; run: () => void; pending: boolean };
+
+/**
+ * The one button a Spotify state offers: Sign In, Connect, Retry, or
+ * Disconnect. A retry that still can't read the account turns Retry into
+ * Sign In Again.
+ */
+export function useSpotifyAction(auth: SpotifyAuthState | null): SpotifyAction | null {
+  const connect = useSetSpotifyConnected();
+  const retry = useRefreshSpotifyAuth();
+  const again = useMutation({ mutationFn: signInAgain, onSettled: () => retry.reset() });
+  if (!auth) return null;
+  const pending = connect.isPending || retry.isPending || again.isPending;
+  if (!auth.browserSignedIn) return { label: 'Sign In', run: openSpotifySignIn, pending };
+  if (!auth.connected) return { label: 'Connect', run: () => connect.mutate(true), pending };
+  if (auth.signedIn) return { label: 'Disconnect', run: () => connect.mutate(false), pending };
+  const retryFailed = retry.isError || (retry.isSuccess && !retry.data.signedIn);
+  if (retryFailed) return { label: 'Sign In Again', run: () => again.mutate(), pending };
+  return { label: retry.isPending ? 'Checking…' : 'Retry', run: () => retry.mutate(), pending };
+}

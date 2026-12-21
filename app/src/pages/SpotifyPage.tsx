@@ -4,7 +4,7 @@ import { EmptyState, LoadError, NeedsExtension, stateStyles } from '@/components
 import type { MusicItem } from '@/data/music/types';
 import { useSpotifyPlaylists } from '@/data/spotify/queries';
 import { useExtension } from '@/extension/useExtension';
-import { openSpotifySignIn, useRefreshSpotifyAuth, useSetSpotifyConnected, useSpotifyAuth } from '@/extension/useSpotifyAuth';
+import { useSpotifyAction, useSpotifyAuth } from '@/extension/useSpotifyAuth';
 import { PlainSkeleton } from '@/skeletons/PageSkeletons';
 import { seeAllGrid } from './pageStyles';
 
@@ -17,8 +17,7 @@ export default function SpotifyPage() {
   const extension = useExtension();
   const auth = useSpotifyAuth();
   const playlists = useSpotifyPlaylists();
-  const connect = useSetSpotifyConnected();
-  const retry = useRefreshSpotifyAuth();
+  const action = useSpotifyAction(auth.state === 'ready' ? auth.auth : null);
 
   if (extension.state === 'missing') return <NeedsExtension what="your Spotify playlists" />;
   if (auth.state === 'checking') return <PlainSkeleton />;
@@ -32,25 +31,19 @@ export default function SpotifyPage() {
   }
   const state = auth.auth;
   if (!state.signedIn) {
-    const [title, detail, action] = !state.browserSignedIn
-      ? ['Sign in to Spotify', 'BitChord uses the Spotify account this browser is signed in to, through the extension.', 'Sign In']
+    const [title, detail] = !state.browserSignedIn
+      ? ['Sign in to Spotify', 'BitChord uses the Spotify account this browser is signed in to, through the extension.']
       : !state.connected
-        ? ['Spotify is disconnected', 'You’re signed in to Spotify in this browser. Connect to see your playlists here.', 'Connect']
-        : ['Couldn’t read your Spotify account', state.problem ?? 'Spotify didn’t answer.', 'Try Again'];
+        ? ['Spotify is disconnected', 'You’re signed in to Spotify in this browser. Connect to see your playlists here.']
+        : ['Couldn’t read your Spotify account', state.problem ?? 'Spotify didn’t answer.'];
     return (
       <>
         <PageHeader title="Spotify" />
         <div className={stateStyles.state}>
           <p className={stateStyles.title}>{title}</p>
           <p className={stateStyles.detail}>{detail}</p>
-          <button
-            className={stateStyles.button}
-            disabled={connect.isPending || retry.isPending}
-            onClick={() =>
-              !state.browserSignedIn ? openSpotifySignIn() : !state.connected ? connect.mutate(true) : retry.mutate()
-            }
-          >
-            {action}
+          <button className={stateStyles.button} disabled={action?.pending} onClick={action?.run}>
+            {action?.label === 'Retry' ? 'Try Again' : action?.label}
           </button>
         </div>
       </>

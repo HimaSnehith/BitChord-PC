@@ -5,7 +5,7 @@ import { app, BrowserWindow, ipcMain, net, protocol, session } from 'electron';
 import { existsSync, statSync } from 'node:fs';
 import { join, normalize, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { errorResponse, isBridgeRequest, type BridgeEvent, type Capability } from '@bitchord/shared/bridge';
+import { errorResponse, isBridgeRequest, type BridgeEvent, type BridgeRequest, type BridgeResponse, type Capability } from '@bitchord/shared/bridge';
 import { handleAddonRequest, isAddonRequest, mediaScheme, serveAddonMedia } from './addons';
 import * as discord from '../../extension/lib/discord';
 import { createCookieWatcher, createDispatcher } from '../../extension/lib/dispatch';
@@ -20,6 +20,7 @@ import { detectDesktopLogHeading } from './deviceInfo';
 import { deleteDownload, downloadExists, findAnimatedArt, handleLocalAudioRequest, handleLocalThumbRequest, listDownloads, readDownloadCover, readLyrics, revealDownload, saveAnimatedArt, saveDownload, saveLyrics } from './downloads';
 import { configFlush, configGet, configSet } from './configStore';
 import { playbackFlush, playbackGet, playbackSaveNow, playbackSet } from './playbackStore';
+import { forgetSession, signOutOf } from './signOut';
 import { browserWindows, closeBrowserWindow, openBrowserWindow, openExternally, opensInApp } from './windows';
 import {
   disposeExclusiveSync,
@@ -247,6 +248,24 @@ const dispatch = createDispatcher({
   broadcast,
 });
 
+/**
+ * The bridge, with the desktop's sign-out: disconnecting forgets the service's
+ * session (signOut.ts), so the next sign-in asks for an account afresh.
+ */
+async function handleBridge(message: BridgeRequest): Promise<BridgeResponse> {
+  const service = signOutOf(message);
+  if (!service) return dispatch(message);
+  if (service === 'discord') {
+    const response = await dispatch(message);
+    await forgetSession('discord');
+    return response;
+  }
+  await forgetSession(service);
+  // Nothing is left to be connected to, so "connected" goes back to its
+  // default: the next sign-in is used at once, with no extra Connect step.
+  return dispatch({ ...message, params: { connected: true } } as BridgeRequest);
+}
+
 /** Only the app's own page, at its own origin, talks to the bridge. */
 function fromPage(event: { sender: Electron.WebContents; senderFrame?: Electron.WebFrameMain | null }): boolean {
   if (!mainWindow || event.sender !== mainWindow.webContents) return false;
@@ -257,7 +276,7 @@ function serveBridge(): void {
   ipcMain.handle('bitchord-bridge:call', async (event, message: unknown) => {
     if (!isBridgeRequest(message)) return null;
     if (!fromPage(event)) return errorResponse(message.id, 'forbidden', 'Only the BitChord page may use the bridge.');
-    return (isAddonRequest(message) ? handleAddonRequest(message) : dispatch(message)).catch((error: unknown) => errorResponse(message.id, 'internal', String(error)));
+    return (isAddonRequest(message) ? handleAddonRequest(message) : handleBridge(message)).catch((error: unknown) => errorResponse(message.id, 'internal', String(error)));
   });
 
   const onCookie = createCookieWatcher(broadcast);
