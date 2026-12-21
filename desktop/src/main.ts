@@ -38,6 +38,7 @@ import {
 import { serveConnect } from './connect/ipc';
 import { serveUpdates } from './updates';
 import { handleModelRequest, MODEL_SCHEME, serveModels } from './models';
+import { serveScrobbling } from './scrobble';
 
 
 /**
@@ -452,6 +453,8 @@ app.whenReady().then(async () => {
   serveUpdates(() => mainWindow, fromPage);
   // Automix's and Karaoke's models, from the BitChord (Android) release on first use (models.ts).
   serveModels(() => mainWindow, fromPage);
+  // Last.fm, ListenBrainz and Resonance scrobbling, with its queue on disk (scrobble.ts).
+  serveScrobbling(() => mainWindow, fromPage);
 
   // The app's own folder in the user's Music directory, and its JSON config.
   ipcMain.handle('bitchord-app:get-root', (event) => (fromPage(event) ? ensureAppFolders() : null));

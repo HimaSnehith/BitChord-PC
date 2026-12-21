@@ -1,4 +1,4 @@
-import { SiDiscord, SiSpotify, SiYoutubemusic } from 'react-icons/si';
+import { SiDiscord, SiLastdotfm, SiSpotify, SiYoutubemusic } from 'react-icons/si';
 import { MdOutlineExtension } from 'react-icons/md';
 import { History, Sparkles } from 'lucide-react';
 import { config } from '@/config';
@@ -8,6 +8,7 @@ import { useDiscord } from '@/extension/useDiscord';
 import { useExtension } from '@/extension/useExtension';
 import { useYtAuth } from '@/extension/useYtAuth';
 import { useHistorySettings } from '@/playback/historyReporting';
+import { scrobblingAvailable, useScrobblingSummary } from '@/playback/scrobbling';
 import { useYoutubePremium } from '@/playback/youtube/premium';
 import { useSignedIn } from '@/data/music/queries';
 import { Glyph, LinkRow } from './SettingsPage';
@@ -33,6 +34,7 @@ export default function AccountSettingsPage() {
   const present = extension.state === 'present';
   const signedIn = useSignedIn();
   const premiumAudio = useYoutubePremium((s) => s.enabled);
+  const scrobblingText = useScrobblingSummary();
   const setPremiumAudio = useYoutubePremium((s) => s.setEnabled);
   const discordText =
     discord.state === 'ready' && discord.discord.connected
@@ -60,6 +62,14 @@ export default function AccountSettingsPage() {
           </div>
           {present && discord.state === 'ready' && discord.discord.available && (
             <LinkRow to="/settings/discord" icon={<Glyph Icon={SiDiscord} color="#5865f2" />} title="Discord" value={discordText} />
+          )}
+          {scrobblingAvailable && (
+            <LinkRow
+              to="/settings/scrobbling"
+              icon={<Glyph Icon={SiLastdotfm} color="#d51007" />}
+              title="Scrobbling"
+              value={scrobblingText}
+            />
           )}
           {!config.desktop && (
             <LinkRow

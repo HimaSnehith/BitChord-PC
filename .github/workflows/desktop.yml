@@ -69,19 +69,23 @@ jobs:
       - name: Install
         run: pnpm install --frozen-lockfile
 
-      # A release ships Listen Together and addon auth, so it needs the real
-      # addresses: the repository secrets VITE_PARTY_SERVER_URL and
-      # BITCHORD_ADDON_AUTH_URL, the values app/.env.local holds locally.
-      # Other builds fall back to a placeholder, as the Checks workflow does.
+      # A release ships Listen Together, addon auth and Last.fm scrobbling, so
+      # it needs the real values: the repository secrets VITE_PARTY_SERVER_URL,
+      # BITCHORD_ADDON_AUTH_URL, LASTFM_API_KEY and LASTFM_SECRET, the values
+      # app/.env.local holds locally. Other builds fall back to a placeholder
+      # party server, as the Checks workflow does.
       - name: Check the release settings
         if: github.event_name == 'release'
         env:
           PARTY: ${{ secrets.VITE_PARTY_SERVER_URL || vars.VITE_PARTY_SERVER_URL }}
           AUTH: ${{ secrets.BITCHORD_ADDON_AUTH_URL }}
+          LASTFM_KEY: ${{ secrets.LASTFM_API_KEY }}
+          LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
         run: |
           missing=0
           if [ -z "$PARTY" ]; then echo "::error::Set the repository secret VITE_PARTY_SERVER_URL before releasing the desktop app."; missing=1; fi
           if [ -z "$AUTH" ]; then echo "::error::Set the repository secret BITCHORD_ADDON_AUTH_URL before releasing the desktop app."; missing=1; fi
+          if [ -z "$LASTFM_KEY" ] || [ -z "$LASTFM_SECRET" ]; then echo "::error::Set the repository secrets LASTFM_API_KEY and LASTFM_SECRET before releasing the desktop app."; missing=1; fi
           exit $missing
 
       - name: Version from the release tag
@@ -115,6 +119,9 @@ jobs:
         env:
           VITE_PARTY_SERVER_URL: ${{ secrets.VITE_PARTY_SERVER_URL || vars.VITE_PARTY_SERVER_URL || 'https://party.example.com' }}
           BITCHORD_ADDON_AUTH_URL: ${{ secrets.BITCHORD_ADDON_AUTH_URL }}
+          # Last.fm scrobbling (desktop/src/scrobble.ts): the phone's key and secret.
+          BITCHORD_LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+          BITCHORD_LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
 
       - name: Check the native audio engine
         if: matrix.name == 'Windows'

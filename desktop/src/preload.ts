@@ -162,6 +162,23 @@ contextBridge.exposeInMainWorld('bitchordDesktop', {
       return () => ipcRenderer.removeListener('bitchord-models:event', handler);
     },
   },
+  scrobbling: {
+    snapshot: () => ipcRenderer.invoke('bitchord-scrobble:snapshot'),
+    set: (change: unknown) => ipcRenderer.invoke('bitchord-scrobble:set', change),
+    connectLastfm: () => ipcRenderer.invoke('bitchord-scrobble:lastfm-connect'),
+    cancelLastfm: () => ipcRenderer.invoke('bitchord-scrobble:lastfm-cancel'),
+    connectListenBrainz: (token: string) => ipcRenderer.invoke('bitchord-scrobble:listenbrainz-connect', token),
+    connectResonance: (details: { server: string; username: string; apiKey: string }) =>
+      ipcRenderer.invoke('bitchord-scrobble:resonance-connect', details),
+    disconnect: (service: string) => ipcRenderer.invoke('bitchord-scrobble:disconnect', service),
+    nowPlaying: (track: unknown, positionSec: number) => ipcRenderer.send('bitchord-scrobble:now-playing', track, positionSec),
+    listen: (play: unknown) => ipcRenderer.send('bitchord-scrobble:listen', play),
+    onChange: (callback: (snapshot: unknown) => void) => {
+      const handler = (_event: unknown, value: unknown) => callback(value);
+      ipcRenderer.on('bitchord-scrobble:event', handler);
+      return () => ipcRenderer.removeListener('bitchord-scrobble:event', handler);
+    },
+  },
   updates: {
     snapshot: () => ipcRenderer.invoke('bitchord-update:snapshot'),
     check: () => ipcRenderer.invoke('bitchord-update:check'),

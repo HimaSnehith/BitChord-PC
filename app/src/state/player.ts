@@ -589,6 +589,7 @@ function automixHandoff() {
     graph?.dj.cancel();
     return;
   }
+  handoffListeners.forEach((listener) => listener());
   active = 1 - active;
   usePlayer.setState((s) => ({ queue: plan.queue, index: plan.index, deck: s.deck + 1, status: 'playing' }));
   applyTrack(loaded.track, entry.track);
@@ -1925,6 +1926,7 @@ function maybeCrossfade() {
       fade.pending = false;
       const from = front;
       const to = back;
+      handoffListeners.forEach((listener) => listener());
       // The new track is the one playing now, as far as everything else knows.
       active = 1 - active;
       usePlayer.setState((s) => ({ queue: plan.queue, index: plan.index, deck: s.deck + 1, status: 'playing' }));
@@ -2317,6 +2319,17 @@ const endedListeners = new Set<() => void>();
 export function onTrackEnded(listener: () => void): () => void {
   endedListeners.add(listener);
   return () => endedListeners.delete(listener);
+}
+
+const handoffListeners = new Set<() => void>();
+/**
+ * Called when a crossfade or an Automix blend moves on to the next track by itself, just
+ * before the track in front changes: that song played out, though its element never
+ * reaches 'ended' in front (the phone counts this as an ended track too).
+ */
+export function onAutoHandoff(listener: () => void): () => void {
+  handoffListeners.add(listener);
+  return () => handoffListeners.delete(listener);
 }
 
 const userSeekListeners = new Set<() => void>();
