@@ -1,11 +1,13 @@
 /** Karaoke's vocal masks, off the page's thread: one model window in, its 8-bit mask out. */
-import { vocalMask } from '@/playback/automix/analysis/models';
+import { setModelBase, vocalMask } from '@/playback/automix/analysis/models';
 
 export interface MaskRequest {
   id: string;
   index: number;
   left: Float32Array;
   right: Float32Array;
+  /** Where the models are read from (setModelBase). */
+  modelBase: string;
 }
 
 export type MaskResponse =
@@ -13,7 +15,8 @@ export type MaskResponse =
   | { id: string; index: number; error: string };
 
 self.onmessage = async (e: MessageEvent<MaskRequest>) => {
-  const { id, index, left, right } = e.data;
+  const { id, index, left, right, modelBase } = e.data;
+  setModelBase(modelBase);
   try {
     const mask = await vocalMask(left, right);
     if (!mask) {

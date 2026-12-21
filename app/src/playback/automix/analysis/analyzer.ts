@@ -8,6 +8,8 @@
 // the same beats, and a track picked from an addon isn't analysed at all.
 import { isAddonKey } from '@/addons/resolve';
 import { collectGarbage } from '@/lib/gc';
+import { useKaraoke } from '@/playback/karaoke/store';
+import { AUTOMIX_MODELS, ensureModels, modelBase } from '@/playback/models';
 import { trackLog } from '@/playback/trackLog';
 import { getAnalysis, putAnalysis } from '../db';
 import { fetchLocalTrackAudio, fetchTrackAudio, type TrackAudio } from '../fetchAudio';
@@ -77,6 +79,32 @@ class Analyzer {
    * skip used to leave it waiting behind the old next song's whole run.
    */
   private inFlight: { videoId: string; tags: TrackTags; superseded: boolean; stop: (() => void) | null } | null = null;
+
+  /**
+   * BitChord, as the phone (TrackAnalyzer.stopped): nothing is analysed while Karaoke is on.
+   * Its vocal mask needs all the CPU it can get to stay ahead of playback, and a pass
+   * beside it would be for a mix that can't happen either (Karaoke holds the mix). The
+   * analysis in progress stops and goes back in line; the queue runs again once it is off.
+   */
+  private get held(): boolean {
+    return useKaraoke.getState().on;
+  }
+
+  constructor() {
+    useKaraoke.subscribe((state, before) => {
+      if (state.on === before.on) return;
+      if (state.on) {
+        const running = this.inFlight;
+        if (running && !running.superseded) {
+          running.superseded = true;
+          running.stop?.();
+          trackLog.d('automix analysis paused for Karaoke', running.videoId);
+        }
+      } else if (this.queue.length > 0) {
+        void this.run();
+      }
+    });
+  }
 
   /** The track's compressed audio: fetched once, kept for the last few tracks. */
   audioBytes(videoId: string): Promise<ArrayBuffer> {
@@ -202,11 +230,11 @@ class Analyzer {
   }
 
   private async run(): Promise<void> {
-    if (this.running) return;
+    if (this.running || this.held) return;
     this.running = true;
     // Let the cache lookups above answer before downloading anything.
     await new Promise((r) => setTimeout(r, 50));
-    while (this.queue.length > 0) {
+    while (this.queue.length > 0 && !this.held) {
       const { videoId, tags } = this.queue.shift()!;
       if (this.status.get(videoId) !== 'pending') continue;
       this.setStatus(videoId, 'analyzing');
@@ -227,8 +255,8 @@ class Analyzer {
         this.setStatus(videoId, 'done');
       } catch (e) {
         if (flight.superseded) {
-          // not a failure: back in line, right behind the song that took its place
-          this.queue.splice(Math.min(1, this.queue.length), 0, { videoId, tags });
+          // not a failure: back in line, right behind the song that took its place (or first, after Karaoke)
+          this.queue.splice(this.held ? 0 : Math.min(1, this.queue.length), 0, { videoId, tags });
           this.setStatus(videoId, 'pending');
           continue;
         }
@@ -258,10 +286,15 @@ class Analyzer {
     // RhythmExtractor is skipped for it and only the key and energy run.
     // Vite bundles each worker from the literal URL inside `new Worker(...)`.
     let models: ModelsResponse['result'];
+    // As on the phone, a song isn't measured without the models: until they are downloaded
+    // (on first use, desktop/src/models.ts) it fails for now, is asked for again later, and
+    // meanwhile songs crossfade at their ends.
+    if (!(await ensureModels(AUTOMIX_MODELS))) throw new Error('the Automix models are not downloaded');
+    this.checkSuperseded();
     if (beatWindows.length || vocalWindows.length) {
       const answer = await this.runWorker<ModelsResponse>(
         () => new Worker(new URL('./models.worker.ts', import.meta.url), { type: 'module' }),
-        { type: 'models', fileKey: videoId, beatWindows, vocalWindows },
+        { type: 'models', fileKey: videoId, beatWindows, vocalWindows, modelBase },
         [...beatWindows.map((w) => w.pcm.buffer), ...vocalWindows.flatMap((w) => [w.left.buffer, w.right.buffer])],
       );
       this.checkSuperseded();

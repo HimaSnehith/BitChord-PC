@@ -30,6 +30,7 @@ import { toast } from '@/state/toast';
 import { equalPowerCrossfade } from '@/playback/equalPowerFade';
 import { hasLocalDownload } from '@/playback/downloadedStore';
 import { useKaraoke } from '@/playback/karaoke/store';
+import { AUTOMIX_MODELS, ensureModels } from '@/playback/models';
 import { trackLog } from '@/playback/trackLog';
 import type { LoadedTrack, SourceMergeResult, StreamStats, TrackMeta, YouTubeEngine } from '@/playback/youtube/engine';
 import type { AutomixGraph, AutoDJSnapshot } from '@/playback/automix';
@@ -615,6 +616,9 @@ useKaraoke.subscribe((state, before) => {
   karaokeSong = state.on ? (usePlayer.getState().nowPlaying?.videoId ?? null) : null;
   stopKaraoke?.();
   stopKaraoke = null;
+  // Automix stops while Karaoke is on and starts again after, as on the phone: no mix, and
+  // no analysis beside its vocal mask (analyzer.ts holds its queue). The setting stays as it is.
+  syncAutomix();
   if (!state.on) return;
   void import('@/playback/karaoke/session').then(({ startKaraoke }) => {
     if (useKaraoke.getState().on && !stopKaraoke) stopKaraoke = startKaraoke();
@@ -635,8 +639,9 @@ function syncAutomix() {
   const { automix, status } = usePlayer.getState();
   automixDeferred = false;
   // A party never mixes, as on the phone (CrossfadeController.mixingHeld): every
-  // member would start the next track at a moment of their own.
-  if (!automix || inParty() || decks?.[active]?.engine.isExclusiveActive()) {
+  // member would start the next track at a moment of their own. Nor does Karaoke, whose
+  // cut runs on the front deck only.
+  if (!automix || inParty() || useKaraoke.getState().on || decks?.[active]?.engine.isExclusiveActive()) {
     graph?.dj.stop();
     return;
   }
@@ -649,7 +654,7 @@ function syncAutomix() {
   }
   void ensureAutomix().then((g) => {
     const current = usePlayer.getState();
-    if (!g || !current.automix || inParty() || (current.status !== 'playing' && current.status !== 'buffering')) return;
+    if (!g || !current.automix || inParty() || useKaraoke.getState().on || (current.status !== 'playing' && current.status !== 'buffering')) return;
     void g.ctx.resume();
     g.dj.transitionBars = current.automixBars;
     g.dj.mixSameAlbum = current.automixSameAlbum;
@@ -2815,6 +2820,13 @@ export async function prefetchRestoredTrack(): Promise<void> {
     }
   }
 }
+
+// Automix's models are fetched when it is switched on, or at launch if it already is (the
+// phone's AutomixModels.install); until they are here songs crossfade at their ends.
+usePlayer.subscribe((state, before) => {
+  if (state.automix && !before.automix) void ensureModels(AUTOMIX_MODELS);
+});
+if (usePlayer.getState().automix) void ensureModels(AUTOMIX_MODELS);
 
 // Another song starting switches Karaoke off; the same one again (repeat one) keeps it.
 usePlayer.subscribe((state, before) => {

@@ -14,7 +14,7 @@
  * The models: see models.ts for their origin and licence (AGPL-3.0, Orchard).
  */
 import { fitGrid, normalizeTempo } from './beatgrid';
-import { trackBeats, vocalCurve, VOCAL_FPS, MODEL_THREADS, type ModelGrid } from './models';
+import { setModelBase, trackBeats, vocalCurve, VOCAL_FPS, MODEL_THREADS, type ModelGrid } from './models';
 import type { BeatSide, LocalGrid, VocalWindow } from './types';
 
 export interface ModelsRequest {
@@ -24,6 +24,8 @@ export interface ModelsRequest {
   beatWindows: { offsetSec: number; pcm: Float32Array }[];
   /** Stereo 44.1 kHz windows for the vocal mask. */
   vocalWindows: { offsetSec: number; left: Float32Array; right: Float32Array }[];
+  /** Where the models are read from (setModelBase). */
+  modelBase: string;
 }
 
 /** What the models found; a side's grid is null where Beat This! found none. */
@@ -46,7 +48,8 @@ export interface ModelsResponse {
 }
 
 self.onmessage = async (ev: MessageEvent<ModelsRequest>) => {
-  const { fileKey, beatWindows, vocalWindows } = ev.data;
+  const { fileKey, beatWindows, vocalWindows, modelBase } = ev.data;
+  setModelBase(modelBase);
   try {
     const t0 = performance.now();
     // one at a time: a single wasm session runs one inference at once (each on MODEL_THREADS threads)

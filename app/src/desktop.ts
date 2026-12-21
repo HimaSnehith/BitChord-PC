@@ -258,6 +258,14 @@ interface DesktopApi {
     stop(): Promise<void>;
     onStateChange(callback: (state: ExclusiveAudioState) => void): () => void;
   };
+  /** Automix's and Karaoke's models, fetched on first use (desktop/src/models.ts). */
+  models?: {
+    snapshot(): Promise<ModelsSnapshot | null>;
+    /** Fetches whichever of [files] are missing; true once all of them are on disk. */
+    download(files: string[]): Promise<boolean>;
+    remove(): Promise<ModelsSnapshot | null>;
+    onChange(callback: (snapshot: ModelsSnapshot) => void): () => void;
+  };
   /** Software updates from the app's GitHub releases (desktop/src/updates.ts). */
   updates?: {
     snapshot(): Promise<UpdateSnapshot | null>;
@@ -296,6 +304,14 @@ export type UpdateDownload =
   | { state: 'downloading'; fraction: number | null }
   | { state: 'ready' }
   | { state: 'failed'; message: string };
+
+/** Which models are on disk and what is being fetched (desktop/src/models.ts). */
+export interface ModelsSnapshot {
+  files: { file: string; bytes: number; present: boolean }[];
+  /** 0–1 over what is being fetched; null when nothing is. */
+  downloading: number | null;
+  failed: string | null;
+}
 
 /** Where software updates stand (desktop/src/updates.ts). */
 export interface UpdateSnapshot {

@@ -152,6 +152,16 @@ contextBridge.exposeInMainWorld('bitchordDesktop', {
       return () => ipcRenderer.removeListener('bitchord-connect:event', handler);
     },
   },
+  models: {
+    snapshot: () => ipcRenderer.invoke('bitchord-models:snapshot'),
+    download: (files: string[]) => ipcRenderer.invoke('bitchord-models:download', files),
+    remove: () => ipcRenderer.invoke('bitchord-models:remove'),
+    onChange: (callback: (snapshot: unknown) => void) => {
+      const handler = (_event: unknown, value: unknown) => callback(value);
+      ipcRenderer.on('bitchord-models:event', handler);
+      return () => ipcRenderer.removeListener('bitchord-models:event', handler);
+    },
+  },
   updates: {
     snapshot: () => ipcRenderer.invoke('bitchord-update:snapshot'),
     check: () => ipcRenderer.invoke('bitchord-update:check'),

@@ -8,6 +8,7 @@
  */
 import workletUrl from './karaoke.worklet.ts?worker&url';
 import { fetchTrackAudio } from '@/playback/automix/fetchAudio';
+import { ensureModels, KARAOKE_MODELS, modelBase } from '@/playback/models';
 import { karaokeRoute, usePlayer } from '@/state/player';
 import { LATENCY } from './dsp';
 import type { KaraokeMessage } from './karaoke.worklet';
@@ -36,6 +37,8 @@ export function startKaraoke(): () => void {
   let ctx: AudioContext | null = null;
   let deckGeneration = -1;
   const tracks = new Map<string, TrackAudio>();
+  /** The vocal model is on disk (on desktop it is downloaded on first use). */
+  let modelReady = false;
   const aborts = new AbortController();
   const worker = new Worker(new URL('./karaoke.worker.ts', import.meta.url), { type: 'module' });
   let current = '';
@@ -63,7 +66,7 @@ export function startKaraoke(): () => void {
   }
 
   async function ask(track: TrackAudio, index: number) {
-    if (track.asked.has(index)) return;
+    if (!modelReady || track.asked.has(index)) return;
     track.asked.add(index);
     const samples = await track.samples;
     if (!samples || stopped) return;
@@ -71,7 +74,7 @@ export function startKaraoke(): () => void {
     if (from >= samples.left.length) return;
     const left = samples.left.slice(from, from + WINDOW_SAMPLES);
     const right = samples.right.slice(from, from + WINDOW_SAMPLES);
-    worker.postMessage({ id: track.id, index, left, right } satisfies MaskRequest, [left.buffer, right.buffer]);
+    worker.postMessage({ id: track.id, index, left, right, modelBase } satisfies MaskRequest, [left.buffer, right.buffer]);
   }
 
   worker.onmessage = (e: MessageEvent<MaskResponse>) => {
@@ -132,8 +135,7 @@ export function startKaraoke(): () => void {
     }
     const { nowPlaying, queue, index } = usePlayer.getState();
     const id = nowPlaying?.videoId ?? '';
-    const { level, singable } = useKaraoke.getState();
-    post({ type: 'level', value: id && id === singable ? level : 1 });
+    post({ type: 'level', value: useKaraoke.getState().level });
     anchor();
     if (!id) return;
     if (id !== current) {
@@ -154,12 +156,19 @@ export function startKaraoke(): () => void {
       const upcoming = load(next);
       void ask(upcoming, 0).then(() => ask(upcoming, 1));
     }
+    if (!modelReady) return;
     useKaraoke.setState({
       status: track.failed ? 'failed' : track.windows.has(first) ? 'singing' : 'preparing',
     });
   }
 
   useKaraoke.setState({ status: 'preparing' });
+  void ensureModels(KARAOKE_MODELS).then((ok) => {
+    if (stopped) return;
+    if (!ok) return fail();
+    modelReady = true;
+    tick();
+  });
   void attach().then(() => tick());
   const timer = setInterval(tick, TICK_MS);
 

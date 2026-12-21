@@ -128,6 +128,12 @@ the fallback.
   within 0.0002.
 - **The phone's file is broken:** `beat_this_int8.onnx` also quantized the
   convolutions and finds no beats.
+- **Not in the installer:** the desktop build leaves `public/models/` out
+  (`desktop/scripts/build.mjs`). As on the phone, the models are fetched from
+  the BitChord (Android) release's `model_<file>` assets the first time
+  Automix or Karaoke is switched on, or from Settings → Playback, checked
+  against their size and SHA-256, and kept in the app's user-data folder
+  (`desktop/src/models.ts`). In a browser they are the site's own files.
 - **Measured** on two Pioneer DJ demo tracks (128 → 120 BPM): decks locked
   within 5 ms of each other, beats at loop seams within 2 ms of the rest, and
   a median beat spread of 3.5–5 ms.

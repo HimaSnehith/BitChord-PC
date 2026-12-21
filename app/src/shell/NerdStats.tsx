@@ -1,3 +1,4 @@
+import { useKaraoke } from '@/playback/karaoke/store';
 import { useEffect, useReducer, useState } from 'react';
 import { useUpgrades } from '@/addons/upgrade';
 import { getCachedExclusiveCapabilities, useDesktopSettings } from '@/desktop';
@@ -70,10 +71,12 @@ function AutomixLine({ videoId }: { videoId: string }) {
   const state = usePlayer((s) => s.automixState);
   const nextInQueue = usePlayer((s) => s.queue[s.index + 1]?.track.videoId ?? null);
   const inParty = useParty((s) => !!s.code);
+  const karaoke = useKaraoke((s) => s.on);
   const analyzer = useAnalyzer();
 
   let text: string;
   if (inParty) text = 'Automix: stopped in Listen Together';
+  else if (karaoke) text = 'Automix: paused while Karaoke is on';
   else if (state?.plan) text = describeBlend(state);
   else {
     // This song is read where it will be mixed out (its ending's grid), the next where it comes in (its opening's).

@@ -33,6 +33,9 @@ if (process.argv.includes('--with-app')) {
   cpSync(`${appDir}dist`, renderer, { recursive: true });
   // The extension's zips are for browsers; the desktop app is its own bridge.
   rmSync(`${renderer}/downloads`, { recursive: true, force: true });
+  // Automix's and Karaoke's models are fetched on first use from the BitChord (Android)
+  // release, as on the phone, rather than shipped in every installer (src/models.ts).
+  rmSync(`${renderer}/models`, { recursive: true, force: true });
   console.log('renderer/ ← app/dist');
 }
 

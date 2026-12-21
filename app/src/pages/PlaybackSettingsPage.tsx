@@ -19,7 +19,9 @@ import { AUTOMIX_BARS } from '@/playback/automix/choices';
 import { useTurnOnAutomix } from '@/shell/AutomixWarning';
 import { BitPerfectMark } from '@/shell/QualityBadge';
 import { CROSSFADE_CHOICES, usePlayer } from '@/state/player';
+import { useKaraoke } from '@/playback/karaoke/store';
 import { Toggle } from './IntegrationSettings';
+import { KaraokeToggle, ModelsRow } from './ModelSettings';
 import { settingsUi } from './settingsStyles';
 
 const AUTO_EXTERNAL_VALUE = '__auto__';
@@ -41,6 +43,7 @@ export default function PlaybackSettingsPage() {
   const syncSong = usePlayer((s) => s.syncSong);
   const { setAutoplay, setCrossfade, setAutomix, setAutomixBars, setAutomixSameAlbum, setShowNerdStats, setSyncSong } = usePlayer.getState();
   const automixWarning = useTurnOnAutomix();
+  const karaokeOn = useKaraoke((s) => s.on);
 
   const settings = useDesktopSettings();
   const set = useSetDesktopSettings();
@@ -157,7 +160,11 @@ export default function PlaybackSettingsPage() {
           </label>
           <Toggle
             label="Automix"
-            detail="Beat-matched DJ blends between songs. Overrides Crossfade."
+            detail={
+              karaokeOn && automix
+                ? 'Stopped while Karaoke is on.'
+                : 'Beat-matched DJ blends between songs. Overrides Crossfade.'
+            }
             icon={<AudioWaveform size={18} />}
             checked={automix}
             disabled={mixingHeld}
@@ -198,6 +205,8 @@ export default function PlaybackSettingsPage() {
               onChange={setAutomixSameAlbum}
             />
           )}
+          <KaraokeToggle />
+          <ModelsRow />
           <Toggle
             label="Show Stats for Nerds"
             detail="Codec, bitrate and sample rate under the artist in the full-screen player, and what Automix is doing."

@@ -19,9 +19,6 @@ import {
 import { sourceById, type LyricsSourceId } from '@/lyrics/sources';
 import { useLyrics, useLyricsUi } from '@/lyrics/useLyrics';
 import { useIsDarkTheme } from '@/lib/usePageTint';
-import { isWordSynced } from '@/lyrics/model';
-import { parseTtml } from '@/lyrics/parse';
-import { setKaraokeSingable, useKaraoke } from '@/playback/karaoke/store';
 import { getAudio, getAudioOutputDelaySec, getPlayhead, isRemote, usePlayer } from '@/state/player';
 import { KaraokeControl, KaraokeNote } from './KaraokeControl';
 import { LyricsSettings } from './LyricsSettings';
@@ -545,13 +542,11 @@ function ProviderPicker({
   full,
   videoId: trackId,
   flushTop = false,
-  singable,
 }: {
   current: LyricsResultSource | null;
   full: boolean;
   videoId?: string;
   flushTop?: boolean;
-  singable: boolean;
 }) {
   const liveVideoId = usePlayer((s) => s.nowPlaying?.videoId ?? '');
   const videoId = trackId ?? liveVideoId;
@@ -588,7 +583,7 @@ function ProviderPicker({
           <span>{label}</span>
           <ChevronDown size={14} />
         </button>
-        <KaraokeControl singable={singable} />
+        <KaraokeControl />
         <button
           className="grid size-7 place-items-center rounded-pill text-secondary transition-colors hover:bg-quinary hover:text-primary"
           aria-label="Lyric settings"
@@ -770,13 +765,6 @@ export function LyricsPanel({
       (lyrics.isFetching && !displayResult) ||
       (Boolean(displayResult) && !fontReady));
   const full = variant === 'full';
-  // Karaoke is offered, and cuts, only where the playing song's lyrics are timed word by
-  // word: not the previous song's, held on screen while this one loads.
-  const singable = useMemo(
-    () => !holdingPrevious && !!lyrics.data && parseTtml(lyrics.data.ttml).some(isWordSynced),
-    [holdingPrevious, lyrics.data],
-  );
-  useEffect(() => setKaraokeSingable(singable ? videoId : null), [singable, videoId]);
   const isDarkTheme = useIsDarkTheme();
   const isLightPanel = !full && !canvas && !darkSurface && !isDarkTheme;
   const panelThemeClass = full
@@ -803,9 +791,8 @@ export function LyricsPanel({
         full={full}
         videoId={displayVideoId}
         flushTop={darkSurface}
-        singable={singable}
       />
-      <KaraokeNote singable={singable} />
+      <KaraokeNote />
       {/* Only worth raising when nothing was found: then the hosts behind the extension might have it. */}
       {!holdingPrevious && ungranted.length > 0 && !displayResult && !lyrics.isFetching && (
         <PermissionNotice origins={ungranted} />
