@@ -24,11 +24,17 @@ export function playingBarHeight(index: number, minimum: number, ms: number): nu
 }
 
 function useDocumentVisible(): boolean {
-  const [visible, setVisible] = useState(() => (typeof document === 'undefined' ? true : !document.hidden));
+  const [visible, setVisible] = useState(() => (typeof document === 'undefined' ? true : !document.hidden && document.hasFocus()));
   useEffect(() => {
-    const onVisibility = () => setVisible(!document.hidden);
+    const onVisibility = () => setVisible(!document.hidden && document.hasFocus());
     document.addEventListener('visibilitychange', onVisibility);
-    return () => document.removeEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', onVisibility);
+    window.addEventListener('blur', onVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', onVisibility);
+      window.removeEventListener('blur', onVisibility);
+    };
   }, []);
   return visible;
 }

@@ -188,9 +188,16 @@ export function MotionArtwork({
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
-    const onVisibility = () => setVisible(!document.hidden);
+    const onVisibility = () => setVisible(!document.hidden && document.hasFocus());
+    onVisibility();
     document.addEventListener('visibilitychange', onVisibility);
-    return () => document.removeEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', onVisibility);
+    window.addEventListener('blur', onVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', onVisibility);
+      window.removeEventListener('blur', onVisibility);
+    };
   }, []);
 
   useEffect(() => {

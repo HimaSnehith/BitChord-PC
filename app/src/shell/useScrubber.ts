@@ -121,11 +121,23 @@ export function useScrubber(pausedByHost = false, { hideTimestampsDuringMix = tr
         lastRemaining = nextRemaining;
         remaining.current.textContent = nextRemaining;
       }
-      if (!pausedByHost && (audio || isRemote()) && (!paused || dragging !== null || mix.active || beat)) {
+      if (!pausedByHost && !document.hidden && document.hasFocus() && (audio || isRemote()) && (!paused || dragging !== null || mix.active || beat)) {
         frame = requestAnimationFrame(draw);
       }
     };
     draw();
+    const onWindowActive = () => {
+      cancelAnimationFrame(frame);
+      frame = 0;
+      if (!document.hidden && document.hasFocus()) draw();
+    };
+    const onWindowInactive = () => {
+      cancelAnimationFrame(frame);
+      frame = 0;
+    };
+    document.addEventListener('visibilitychange', onWindowActive);
+    window.addEventListener('focus', onWindowActive);
+    window.addEventListener('blur', onWindowInactive);
     const resetMixStyles = () => {
       element.style.opacity = '';
       if (mixLabel.current) {
@@ -149,6 +161,9 @@ export function useScrubber(pausedByHost = false, { hideTimestampsDuringMix = tr
     if (pausedByHost || !audio) {
       return () => {
         cancelAnimationFrame(frame);
+        document.removeEventListener('visibilitychange', onWindowActive);
+        window.removeEventListener('focus', onWindowActive);
+        window.removeEventListener('blur', onWindowInactive);
         resetMixStyles();
       };
     }
@@ -159,6 +174,9 @@ export function useScrubber(pausedByHost = false, { hideTimestampsDuringMix = tr
     audio.addEventListener('seeked', onSeeked);
     return () => {
       cancelAnimationFrame(frame);
+      document.removeEventListener('visibilitychange', onWindowActive);
+      window.removeEventListener('focus', onWindowActive);
+      window.removeEventListener('blur', onWindowInactive);
       audio.removeEventListener('seeked', onSeeked);
       resetMixStyles();
     };
