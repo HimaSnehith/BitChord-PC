@@ -20,7 +20,7 @@ help:
 	@Write-Host "  make exe         - Rebuild and package unsigned native Windows NSIS installer .exe"
 	@Write-Host "  make installer   - Alias for make exe (Windows NSIS installer)"
 	@Write-Host "  make portable    - Rebuild and package unsigned standalone portable .exe"
-	@Write-Host "  make install-app - Build NSIS installer and launch native Windows setup wizard"
+	@Write-Host "  make deploy - Build NSIS installer and launch native Windows setup wizard"
 	@Write-Host "  make typecheck   - Run tsc across all packages"
 	@Write-Host "  make test        - Run vitest across all packages"
 	@Write-Host "  make install     - Install workspace dependencies with corepack pnpm"
@@ -54,7 +54,7 @@ exe: installer
 portable: build
 	$(WITH_ENV); Set-Location desktop; .\node_modules\.bin\electron-builder.cmd --win portable --x64 --publish never; if ($$LASTEXITCODE -ne 0) { exit $$LASTEXITCODE }
 
-install-app: installer
+deploy: installer
 	$$exe = Get-ChildItem "desktop\release\BitChord-*-win-x64.exe" | Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty FullName; if (-not $$exe) { Write-Error "No built NSIS installer found"; exit 1 }; $$dstDir = Join-Path $$env:LOCALAPPDATA "Programs\BitChord"; $$oldPortable = Join-Path $$dstDir "BitChord.exe"; $$uninstaller = Join-Path $$dstDir "Uninstall BitChord.exe"; if ((Test-Path $$oldPortable) -and -not (Test-Path $$uninstaller)) { Remove-Item -Force $$oldPortable -ErrorAction SilentlyContinue }; Write-Host "Launching native Windows installer: $$exe"; Start-Process -FilePath $$exe -Wait
 
 verify: check build

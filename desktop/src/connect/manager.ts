@@ -122,7 +122,8 @@ export class ConnectManager {
   }
 
   get enabled() {
-    return this.stored.enabled !== false;
+    // Only bind LAN mDNS UDP sockets automatically when the user enabled Connect or paired a phone.
+    return this.stored.enabled ?? this.phones.length > 0;
   }
 
   // ---- What the page asks -------------------------------------------------------------
