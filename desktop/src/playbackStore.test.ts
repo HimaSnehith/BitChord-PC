@@ -82,4 +82,38 @@ describe('playbackStore', () => {
     expect(disk.accountId).toBe('0:own');
     expect(disk.positionSec).toBe(42);
   });
+
+  it('falls back to userData/config/playback.json when Music/BitChord/config cannot be created', async () => {
+    const { writeFileSync } = await import('node:fs');
+    const { mkdirSync } = await import('node:fs');
+    mkdirSync(join(musicDir, 'BitChord'), { recursive: true });
+    // Block Music/BitChord/config with a file so primary write fails.
+    writeFileSync(join(musicDir, 'BitChord', 'config'), 'blocked');
+
+    vi.resetModules();
+    const fresh = await import('./playbackStore');
+    fresh.playbackSaveNow({
+      accountId: '0:own',
+      track: {
+        videoId: 'xyz12345678',
+        title: 'Fallback Track',
+        artists: [],
+        album: null,
+        durationSec: 120,
+        explicit: false,
+        thumbnail: null,
+        index: null,
+        plays: null,
+      },
+      positionSec: 10,
+      durationSec: 120,
+      source: null,
+      savedAt: 1700000002000,
+    });
+
+    const fallbackFile = join(musicDir, 'config', 'playback.json');
+    const disk = JSON.parse(readFileSync(fallbackFile, 'utf8'));
+    expect(disk.track.videoId).toBe('xyz12345678');
+    expect(fresh.playbackGet()?.track.title).toBe('Fallback Track');
+  });
 });

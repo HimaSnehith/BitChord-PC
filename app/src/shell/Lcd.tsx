@@ -13,6 +13,7 @@ import { usePlayer } from '@/state/player';
 import { useUi } from '@/state/ui';
 import { useHasVideo } from '@/state/video';
 import { albumPageFor, artistPageFor } from './nowPlayingLinks';
+import { MixingLabel } from './MixingLabel';
 import { MixWindowHighlight } from './NerdStats';
 import { QualityBadge } from './QualityBadge';
 import { useScrubber } from './useScrubber';
@@ -97,16 +98,6 @@ const titleClass = 'min-w-0 max-w-full self-start truncate type-body-emphasized'
 /** The now-playing tile inside the pill (report ┬º1, "LCD"). */
 export function Lcd() {
   const nowPlaying = usePlayer((s) => s.nowPlaying);
-  const status = usePlayer((s) => s.status);
-  const error = usePlayer((s) => s.error);
-  const openFullScreen = useUi((s) => s.setFullScreen);
-  // The queue's row for what's playing: it carries the album and each artist's channel.
-  const track = usePlayer((s) => {
-    const entry = s.queue[s.index]?.track;
-    return entry && entry.videoId === s.nowPlaying?.videoId ? entry : null;
-  });
-  const video = useHasVideo(nowPlaying?.videoId);
-
   if (!nowPlaying) {
     return (
       <div className="grid h-full place-items-center text-tertiary">
@@ -114,7 +105,21 @@ export function Lcd() {
       </div>
     );
   }
+  return <LcdPlaying nowPlaying={nowPlaying} />;
+}
 
+function LcdPlaying({ nowPlaying }: { nowPlaying: NonNullable<ReturnType<typeof usePlayer.getState>['nowPlaying']> }) {
+  const status = usePlayer((s) => s.status);
+  const error = usePlayer((s) => s.error);
+  const openFullScreen = useUi((s) => s.setFullScreen);
+  const fullScreenOpen = useUi((s) => s.fullScreenPhase === 'open');
+  const scrubber = useScrubber(fullScreenOpen, { hideTimestampsDuringMix: false });
+  // The queue's row for what's playing: it carries the album and each artist's channel.
+  const track = usePlayer((s) => {
+    const entry = s.queue[s.index]?.track;
+    return entry && entry.videoId === s.nowPlaying?.videoId ? entry : null;
+  });
+  const video = useHasVideo(nowPlaying.videoId);
   const { videoId, title, artist } = nowPlaying;
   const album = track?.album ?? null;
   return (
@@ -156,7 +161,7 @@ export function Lcd() {
       {/* Over the seek line, the names soften into the background so the times can sit over them. */}
       <div className="flex min-w-0 flex-col transition-[filter,opacity] group-has-[[data-scrubber]:hover]/lcd:opacity-30 group-has-[[data-scrubber]:hover]/lcd:blur-[3px] group-has-[[data-dragging]]/lcd:opacity-30 group-has-[[data-dragging]]/lcd:blur-[3px]">
         {title ? (
-          // The song's name opens its album; an explicit song carries the E and quality symbol after it.
+          // The song's name opens its album; an explicit song carries the E and quality symbol or "Mixing" after it.
           <div className="flex min-w-0 items-center">
             <PageLink
               className={`${titleClass} ${pageLink}`}
@@ -166,7 +171,19 @@ export function Lcd() {
               {title}
             </PageLink>
             {track?.explicit && <ExplicitBadge size={11} />}
-            <QualityBadge compact className="ms-1.5" />
+            <span className="relative ms-1.5 hidden shrink-0 items-center has-[button,[data-visible]]:inline-flex">
+              <span
+                ref={scrubber.qualityLabel}
+                className="inline-flex items-center will-change-[opacity,transform] [&[data-hidden]]:pointer-events-none [&[data-hidden]]:absolute [&[data-hidden]]:inset-y-0 [&[data-hidden]]:left-0"
+              >
+                <QualityBadge compact preserveDuringMix />
+              </span>
+              <MixingLabel
+                labelRef={scrubber.mixLabel}
+                compact
+                className="hidden items-center type-[600_11px/14px] tracking-[0.01em] data-[visible]:inline-flex"
+              />
+            </span>
           </div>
         ) : (
           <span className={titleClass}>
@@ -191,7 +208,7 @@ export function Lcd() {
           </span>
         )}
       </div>
-      <Progress />
+      <Progress scrubber={scrubber} />
     </div>
   );
 }
@@ -204,10 +221,8 @@ const time =
  * Elapsed time as a 2px line along the LCD's bottom (report ┬º1). Hovering
  * shows the times; pressing or dragging on the line seeks.
  */
-function Progress() {
-  // Pause the miniplayer's rAF scrubber while the full-screen player is open; resume as soon as it starts closing.
-  const fullScreenOpen = useUi((s) => s.fullScreenPhase === 'open');
-  const { bar, elapsed, remaining, dragging, handlers } = useScrubber(fullScreenOpen);
+function Progress({ scrubber }: { scrubber: ReturnType<typeof useScrubber> }) {
+  const { bar, elapsed, remaining, dragging, handlers } = scrubber;
   const { sheenVisible } = useVersionSwitching();
   return (
     // The hit area: taller than the 2px line it carries.

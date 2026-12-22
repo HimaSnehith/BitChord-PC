@@ -639,6 +639,12 @@ export function useDesktopPlaybackSync(onNavigate?: (to: string) => void): void 
     };
   }, [signedIn]);
 
+  // Warm YouTube playback sessions, BotGuard, and addons as soon as startup auth/extension detection settles.
+  useEffect(() => {
+    if (!authReady || !queryClient.getQueryData<DetectedExtension | null>(extensionQueryKey)) return;
+    void import('@/playback/youtube/engine').then((m) => m.warmYouTubePlayback()).catch(() => {});
+  }, [authReady]);
+
   // Fast YouTube track sync + background audio prefetch when auth/extension is ready and Sync Song is on.
   useEffect(() => {
     const playbackApi = desktop?.playback;

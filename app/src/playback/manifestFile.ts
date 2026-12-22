@@ -421,11 +421,42 @@ export function parseDashSegments(mpd: string, manifestUrl: string | null): Pars
   throw new Error('Unsupported DASH manifest layout');
 }
 
-async function fetchBytes(url: string, signal?: AbortSignal): Promise<Uint8Array> {
+/** A manifest is text: anything this big isn't one. */
+const MAX_MANIFEST_BYTES = 8 * 1024 * 1024;
+
+/**
+ * [url]'s body. With [limit], reads at most that many bytes: past it, [truncate] keeps what was
+ * read (a capped copy of the audio), otherwise it throws, so a hostile addon can't fill memory.
+ */
+async function fetchBytes(url: string, signal?: AbortSignal, limit = Infinity, truncate = false): Promise<Uint8Array> {
   const target = url.startsWith('data:') ? url : proxied(url);
   const res = await fetch(target, { credentials: 'omit', signal });
   if (!res.ok) throw new Error(`Segment failed (HTTP ${res.status})`);
-  return new Uint8Array(await res.arrayBuffer());
+  if (!Number.isFinite(limit) || !res.body) return new Uint8Array(await res.arrayBuffer());
+  const reader = res.body.getReader();
+  const parts: Uint8Array[] = [];
+  let read = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value?.byteLength) continue;
+    if (read + value.byteLength > limit) {
+      await reader.cancel().catch(() => {});
+      if (!truncate) throw new Error(`Response over ${limit} bytes`);
+      parts.push(value.subarray(0, limit - read));
+      read = limit;
+      break;
+    }
+    parts.push(value);
+    read += value.byteLength;
+  }
+  const out = new Uint8Array(read);
+  let at = 0;
+  for (const part of parts) {
+    out.set(part, at);
+    at += part.byteLength;
+  }
+  return out;
 }
 
 /** Downloads and assembles an addon's DASH or HLS manifest into `.flac` or `.m4a` bytes. */
@@ -435,8 +466,10 @@ export async function fetchManifestAudio(
   codec: string | null,
   onProgress: (f: number) => void,
   signal?: AbortSignal,
+  /** Stop after about this many audio bytes, keeping the start of the track (analysis needs no more). */
+  maxBytes = Infinity,
 ): Promise<{ bytes: Uint8Array; ext: string }> {
-  const manifestBytes = await fetchBytes(manifestUrl, signal);
+  const manifestBytes = await fetchBytes(manifestUrl, signal, MAX_MANIFEST_BYTES);
   const manifestText = decoder.decode(manifestBytes);
   const plan: ParsedDashPlan =
     transport === 'dash'
@@ -451,30 +484,37 @@ export async function fetchManifestAudio(
         })();
 
   if ('directUrl' in plan) {
-    const bytes = await fetchBytes(plan.directUrl, signal);
+    const bytes = await fetchBytes(plan.directUrl, signal, maxBytes, true);
     onProgress(1);
     return { bytes, ext: codec === 'flac' ? 'flac' : 'm4a' };
   }
 
   const total = plan.media.length + 1;
-  const init = await fetchBytes(plan.initialization, signal);
+  const init = await fetchBytes(plan.initialization, signal, maxBytes);
   onProgress(1 / total);
 
-  const segments: Uint8Array[] = new Array(plan.media.length);
+  const fetched: Uint8Array[] = new Array(plan.media.length);
   let nextIdx = 0;
   let completed = 0;
+  let budget = maxBytes - init.byteLength;
   const workers = Math.min(8, plan.media.length);
   await Promise.all(
     Array.from({ length: workers }, async () => {
       for (;;) {
+        if (budget <= 0) return;
         const i = nextIdx++;
         if (i >= plan.media.length) return;
-        segments[i] = await fetchBytes(plan.media[i]!, signal);
+        const segment = await fetchBytes(plan.media[i]!, signal, maxBytes);
+        fetched[i] = segment;
+        budget -= segment.byteLength;
         completed++;
         onProgress((completed + 1) / total);
       }
     }),
   );
+  // Capped: the unbroken run of segments from the start.
+  const gap = fetched.findIndex((segment) => segment === undefined);
+  const segments = gap < 0 ? fetched : fetched.slice(0, gap);
 
   const hasFlacInit = Boolean(findBox(init, 'moov', 'trak', 'mdia', 'minf', 'stbl', 'stsd') && codec === 'flac');
   if (hasFlacInit || codec === 'flac') {

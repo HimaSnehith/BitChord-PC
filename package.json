@@ -7,6 +7,7 @@
     "node": ">=22"
   },
   "scripts": {
+    "start": "node desktop/scripts/dev.mjs",
     "dev": "pnpm --filter @bitchord/app dev",
     "dev:ext": "pnpm --filter @bitchord/extension dev",
     "dev:ext:firefox": "pnpm --filter @bitchord/extension dev:firefox",

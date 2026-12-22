@@ -150,6 +150,7 @@ export function SearchField({ initial, onSearch }: { initial: string; onSearch: 
                     <Artwork
                       src={option.item.thumbnail}
                       displayWidth={46}
+                      aspect={option.item.wide ? 16 / 9 : 1}
                       radius={option.item.kind === 'artist' ? '50%' : 'var(--radius-artwork-small)'}
                     />
                   </div>

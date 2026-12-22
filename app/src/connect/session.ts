@@ -61,8 +61,25 @@ const PHONE_SOURCE = (name: string): QueueSource => ({ title: `From ${name}`, ty
 
 /** The phone this computer plays for, when one sent its music here. */
 let servingFor: string | null = null;
+/** Tracks the last phone handoff to ignore stale pre-handoff active states right after `load`. */
+let lastLoadFrom: { id: string; at: number; phoneYielded: boolean } | null = null;
+/** Timestamp when each currently connected phone was first seen connected. */
+const connectedAt = new Map<string, number>();
 /** Where the last Queue published starts in the local queue. */
 let windowStart = 0;
+
+function syncConnectedTimestamps(snapshot: ConnectSnapshot) {
+  const now = Date.now();
+  const activeIds = new Set<string>();
+  for (const d of snapshot.devices) {
+    if (!d.connected) continue;
+    activeIds.add(d.id);
+    if (!connectedAt.has(d.id)) connectedAt.set(d.id, now);
+  }
+  for (const id of connectedAt.keys()) {
+    if (!activeIds.has(id)) connectedAt.delete(id);
+  }
+}
 
 // ---- Conversions -------------------------------------------------------------------------
 
@@ -136,7 +153,10 @@ export async function transferTo(id: string) {
   const device = deviceOf(id);
   if (!device?.connected) return;
   if (index < 0 || !queue[index]) {
-    // Nothing here to send: just become its remote.
+    // Nothing here to send: stop any pending local load/prefetch and become its remote.
+    connectPlayer.pause();
+    servingFor = null;
+    lastLoadFrom = null;
     enterRemote(id);
     return;
   }
@@ -152,13 +172,17 @@ export async function transferTo(id: string) {
   if (!(await send(id, load))) return toast(`Couldn’t reach ${device.name}`);
   connectPlayer.pause();
   servingFor = null;
+  lastLoadFrom = null;
   enterRemote(id);
 }
 
 /** This computer's own settings while it mirrors a phone, to put back after. */
 let localSettings: { volume: number; muted: boolean; repeat: Repeat; shuffle: boolean } | null = null;
+/** Last non-zero phone volume remembered while desktop has muted the remote phone via volume=0. */
+let remoteUnmutedVolume: number | null = null;
 
 function enterRemote(id: string) {
+  remoteUnmutedVolume = null;
   if (!useConnect.getState().remote) {
     const { volume, muted, repeat, shuffle } = usePlayer.getState();
     localSettings = { volume, muted, repeat, shuffle };
@@ -176,6 +200,7 @@ function leaveRemote(play: boolean) {
   const id = useConnect.getState().remote;
   if (!id) return;
   const device = deviceOf(id);
+  remoteUnmutedVolume = null;
   useConnect.setState({ remote: null });
   if (localSettings) connectPlayer.restoreSettings(localSettings);
   localSettings = null;
@@ -198,6 +223,9 @@ function mirror(id: string) {
   const tracks = queue?.tracks.map(toTrack) ?? (state?.track ? [toTrack(state.track)] : []);
   const index = queue ? queue.index : tracks.length ? 0 : -1;
   const track = state?.track;
+  const reportedVolume = state?.volume ?? 1;
+  if (reportedVolume > 0 && remoteUnmutedVolume !== null) remoteUnmutedVolume = null;
+  const remoteMuted = remoteUnmutedVolume !== null && reportedVolume === 0;
   connectPlayer.mirror({
     queue: tracks,
     index,
@@ -213,7 +241,8 @@ function mirror(id: string) {
         }
       : null,
     status: !state ? 'paused' : state.buffering ? 'buffering' : state.playing ? 'playing' : 'paused',
-    volume: state?.volume ?? 1,
+    volume: remoteMuted ? remoteUnmutedVolume! : reportedVolume,
+    muted: remoteMuted,
     repeat: state?.repeat ?? 'off',
     shuffle: !!state?.shuffle,
     source: PHONE_SOURCE(device.name),
@@ -255,6 +284,7 @@ function onLoad(from: string, load: Load) {
     localSettings = null;
   }
   servingFor = from;
+  lastLoadFrom = { id: from, at: Date.now(), phoneYielded: false };
   if (load.repeat) usePlayer.setState({ repeat: load.repeat });
   void connectPlayer
     .load(tracks.map(toTrack), index, load.positionMs / 1000, load.playing, PHONE_SOURCE(device?.name ?? 'your phone'))
@@ -421,16 +451,21 @@ export const hasAddon = (url: string) => !!duplicateOf(url);
 
 function onEvent(event: ConnectEvent) {
   if (event.kind === 'snapshot') {
+    syncConnectedTimestamps(event.snapshot);
     const remote = useConnect.getState().remote;
     // The phone this computer was the remote of left the network: the music
     // stays where it was, and this computer stops pretending to drive it.
     const stillThere = !remote || event.snapshot.devices.some((d) => d.id === remote && d.connected);
     if (!stillThere) leaveRemote(false);
     useConnect.setState({ snapshot: event.snapshot });
-    if (servingFor && !event.snapshot.devices.some((d) => d.id === servingFor && d.connected)) servingFor = null;
+    if (servingFor && !event.snapshot.devices.some((d) => d.id === servingFor && d.connected)) {
+      servingFor = null;
+      lastLoadFrom = null;
+    }
     return;
   }
   const { from, message } = event;
+  const prevDevice = message.t === 'state' ? deviceOf(from) : null;
   // State and queue frames update the device in place, so the pill moves without waiting for a snapshot.
   if (message.t === 'state' || message.t === 'queue') {
     useConnect.setState((s) => ({
@@ -443,6 +478,29 @@ function onEvent(event: ConnectEvent) {
     }));
     if (useConnect.getState().remote === from) mirror(from);
   }
+  if (message.t === 'state') {
+    const phonePlayingNow = Boolean(message.active && message.playing);
+    if (lastLoadFrom?.id === from && !phonePlayingNow) {
+      lastLoadFrom.phoneYielded = true;
+    }
+    const staleAfterLoad =
+      lastLoadFrom?.id === from && !lastLoadFrom.phoneYielded && Date.now() - lastLoadFrom.at < 2_000;
+    if (phonePlayingNow && !staleAfterLoad) {
+      if (servingFor === from) {
+        servingFor = null;
+        lastLoadFrom = null;
+        connectPlayer.pause();
+      } else if (!useConnect.getState().remote) {
+        const localStatus = usePlayer.getState().status;
+        const localActive = localStatus === 'playing' || localStatus === 'loading' || localStatus === 'buffering';
+        const prevState = prevDevice?.state ?? null;
+        const prevPlaying = Boolean(prevState?.active && prevState?.playing);
+        const phoneStartedNow =
+          prevState !== null ? !prevPlaying : Date.now() - (connectedAt.get(from) ?? Date.now()) > 2_000;
+        if (localActive && phoneStartedNow) connectPlayer.pause();
+      }
+    }
+  }
   switch (message.t) {
     case 'load':
       return onLoad(from, message);
@@ -453,6 +511,7 @@ function onEvent(event: ConnectEvent) {
     case 'release':
       if (servingFor === from) {
         servingFor = null;
+        if (lastLoadFrom?.id === from) lastLoadFrom = null;
         connectPlayer.pause();
       }
       return;
@@ -467,6 +526,7 @@ function onEvent(event: ConnectEvent) {
       return;
     case 'error':
       if (message.code === 'unplayable' && useConnect.getState().remote === from) {
+        remoteUnmutedVolume = null;
         useConnect.setState({ remote: null });
         if (localSettings) connectPlayer.restoreSettings(localSettings);
         localSettings = null;
@@ -536,7 +596,11 @@ function askPhoneForLyrics(track: LyricsTrack): Promise<LyricsResult | null | un
 export function startConnect(): () => void {
   const api = desktop?.connect;
   if (!api) return () => {};
-  void api.snapshot().then((snapshot) => snapshot && useConnect.setState({ snapshot }));
+  void api.snapshot().then((snapshot) => {
+    if (!snapshot) return;
+    syncConnectedTimestamps(snapshot);
+    useConnect.setState({ snapshot });
+  });
   const off = api.onEvent(onEvent);
   // A star tapped here repaints the phone's at once.
   const offLike = onLocalLike((id, liked) => {
@@ -559,6 +623,7 @@ export function startConnect(): () => void {
     playTracks(tracks, startIndex) {
       const remote = useConnect.getState().remote;
       if (!remote) return false;
+      connectPlayer.pause();
       const { tracks: sent, index } = windowOf(tracks, startIndex);
       void send(remote, { t: 'load', tracks: sent, index, positionMs: 0, playing: true, repeat: usePlayer.getState().repeat });
       return true;
@@ -577,8 +642,25 @@ export function startConnect(): () => void {
       if (track) control('jump', { id: track.videoId, index });
     },
     setVolume(volume) {
+      remoteUnmutedVolume = null;
       usePlayer.setState({ volume, muted: false });
       control('volume', { volume });
+    },
+    toggleMute() {
+      const { volume, muted } = usePlayer.getState();
+      const deviceVol = phone()?.state?.volume;
+      const isMuted = muted || (deviceVol ?? volume) === 0;
+      if (isMuted) {
+        const restored = remoteUnmutedVolume && remoteUnmutedVolume > 0 ? remoteUnmutedVolume : volume > 0 ? volume : 1;
+        remoteUnmutedVolume = null;
+        usePlayer.setState({ volume: restored, muted: false });
+        control('volume', { volume: restored });
+      } else {
+        const level = typeof deviceVol === 'number' && deviceVol > 0 ? deviceVol : volume > 0 ? volume : 1;
+        remoteUnmutedVolume = level;
+        usePlayer.setState({ volume: level, muted: true });
+        control('volume', { volume: 0 });
+      }
     },
     cycleRepeat() {
       const repeat = ({ off: 'all', all: 'one', one: 'off' } as const)[usePlayer.getState().repeat];
@@ -603,6 +685,9 @@ export function startConnect(): () => void {
   });
   trackLog.d('connect: started');
   return () => {
+    servingFor = null;
+    lastLoadFrom = null;
+    connectedAt.clear();
     off();
     offLike();
     setPeerLyrics(null);

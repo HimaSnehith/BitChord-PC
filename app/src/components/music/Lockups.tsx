@@ -170,14 +170,19 @@ export function TrackLockup({ item, onPlay }: { item: MusicItem; onPlay?: () => 
   const play = onPlay ?? (() => playTrack(item));
   const onArtClick = () => (current ? togglePlay() : play());
   return (
-    // 52px art column (40 + 12 gap), content, menu; 55px tall.
-    <div className="group/track grid h-[55px] grid-cols-[40px_minmax(0,1fr)_auto] items-center gap-x-3 py-[7.5px] pr-3.5 pl-0 [contain:layout_style]">
+    // Art column (40px square or 71px video, plus a 12px gap), content, menu; 55px tall.
+    <div className="group/track grid h-[55px] grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 py-[7.5px] pr-3.5 pl-0 [contain:layout_style]">
       <button
-        className="group/art relative w-10 rounded-artwork-sm"
+        className={`group/art relative rounded-artwork-sm ${item.wide ? 'w-[71px]' : 'w-10'}`}
         aria-label={playing ? `Pause ${item.title}` : `Play ${item.title}`}
         onClick={onArtClick}
       >
-        <Artwork src={item.thumbnail} displayWidth={40} radius="var(--radius-artwork-small)" />
+        <Artwork
+          src={item.thumbnail}
+          displayWidth={item.wide ? 71 : 40}
+          aspect={item.wide ? 16 / 9 : 1}
+          radius="var(--radius-artwork-small)"
+        />
         {current && (
           <PlayingIndicator
             playing={playing}

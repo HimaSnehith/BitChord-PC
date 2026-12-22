@@ -1,23 +1,17 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { appRoot } from './appPaths';
+import { readConfigJson, writeConfigJson } from './appPaths';
+
+const SETTINGS_FILE = 'settings.json';
 
 let cache: Record<string, unknown> = {};
 let loaded = false;
+let dirty = false;
 let writing: ReturnType<typeof setTimeout> | undefined;
-
-function configFile(): string {
-  return join(appRoot(), 'config', 'settings.json');
-}
 
 function load(): void {
   if (loaded) return;
   loaded = true;
-  try {
-    cache = JSON.parse(readFileSync(configFile(), 'utf8')) as Record<string, unknown>;
-  } catch {
-    cache = {};
-  }
+  const raw = readConfigJson(SETTINGS_FILE);
+  cache = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
 }
 
 /** A snapshot of everything saved so far. */
@@ -32,20 +26,19 @@ export function configSet(patch: Record<string, unknown>): void {
   for (const [key, value] of Object.entries(patch)) {
     cache[key] = structuredClone(value);
   }
+  dirty = true;
   scheduleFlush();
 }
 
-/** Writes immediately, for quitting. */
+/** Writes immediately if there are pending changes, for quitting. */
 export function configFlush(): void {
   if (writing) {
     clearTimeout(writing);
     writing = undefined;
   }
-  const file = configFile();
-  mkdirSync(dirname(file), { recursive: true });
-  const temp = `${file}.tmp`;
-  writeFileSync(temp, JSON.stringify(cache, null, 2));
-  renameSync(temp, file);
+  if (!dirty) return;
+  dirty = false;
+  writeConfigJson(SETTINGS_FILE, cache);
 }
 
 function scheduleFlush(): void {

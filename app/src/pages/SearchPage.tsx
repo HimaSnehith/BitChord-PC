@@ -81,7 +81,12 @@ function TopResult({ item }: { item: MusicItem }) {
   const body = (
     <>
       <div className="relative w-[90px]">
-        <Artwork src={item.thumbnail} displayWidth={90} radius={item.kind === 'artist' ? '50%' : 'var(--radius-artwork-small)'} />
+        <Artwork
+          src={item.thumbnail}
+          displayWidth={90}
+          aspect={item.wide ? 16 / 9 : 1}
+          radius={item.kind === 'artist' ? '50%' : 'var(--radius-artwork-small)'}
+        />
         {current && (
           <PlayingIndicator
             playing={playing}

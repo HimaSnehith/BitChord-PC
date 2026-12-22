@@ -6,13 +6,18 @@ import { CONNECT_SERVICE } from '@bitchord/shared/connect';
 /**
  * Finding phones running BitChord on this computer's networks.
  *
- * **mDNS, one-shot.** A query for `_bitchord._tcp.local` goes out from an
+ * **mDNS, two ways.** A query for `_bitchord._tcp.local` goes out from an
  * ephemeral port on every IPv4 interface. RFC 6762 §6.7 has a responder answer
  * such a query by unicast, straight back to that port. That matters on
  * Windows twice over: its own mDNS service already holds port 5353, and its
  * firewall drops unsolicited inbound UDP on a "Public" network, which a phone
  * hotspot or a USB tether usually is. A reply to a packet this computer just
  * sent is not unsolicited.
+ *
+ * On Linux the opposite happens: the host firewall often accepts the standard
+ * mDNS multicast on 5353 but drops the unicast reply to the ephemeral port
+ * (see [askMulticast]). So the same search also runs the ordinary way, from
+ * port 5353 on the group, and takes whatever either path hears.
  *
  * **The gateway.** On a phone's hotspot or USB tether the phone *is* the
  * default gateway, and mDNS over those links is the least dependable of all,
@@ -35,45 +40,132 @@ const MDNS_GROUP = '224.0.0.251';
 const MDNS_PORT = 5353;
 const SERVICE = `${CONNECT_SERVICE}.local`;
 
-/** Asks every interface at once; what answers within [waitMs]. */
-export async function browse(waitMs = 1500): Promise<Found[]> {
+type Collect = (packet: Buffer, source: string) => void;
+
+/** Asks every interface at once; what answers within [waitMs]. [port] is the mDNS port, for tests. */
+export async function browse(waitMs = 1500, port = MDNS_PORT): Promise<Found[]> {
   const found = new Map<string, Found>();
-  const query = encodeQuery(SERVICE);
-  const sockets = ipv4Interfaces().map(
-    (address) =>
-      new Promise<void>((resolve) => {
-        const socket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
-        const done = () => {
-          try {
-            socket.close();
-          } catch {
-            /* closed already */
-          }
-          resolve();
-        };
-        socket.on('error', done);
-        socket.on('message', (packet, rinfo) => {
-          for (const entry of parseResponse(packet, rinfo.address)) {
-            const key = entry.id ?? `${entry.host}:${entry.port}`;
-            if (!found.has(key)) found.set(key, entry);
-          }
-        });
-        socket.bind(0, address, () => {
+  const collect: Collect = (packet, source) => {
+    for (const entry of parseResponse(packet, source)) {
+      const key = entry.id ?? `${entry.host}:${entry.port}`;
+      if (!found.has(key)) found.set(key, entry);
+    }
+  };
+  const unicast = encodeQuery(SERVICE);
+  const multicast = encodeQuery(SERVICE, false);
+  const sockets = ipv4Interfaces().map((address) => askUnicast(address, port, unicast, waitMs, collect));
+  await Promise.all([...sockets, askMulticast(port, multicast, waitMs, collect)]);
+  return [...found.values()];
+}
+
+/** The ephemeral-port query a responder answers by unicast (RFC 6762 §6.7). */
+function askUnicast(address: string, port: number, query: Buffer, waitMs: number, collect: Collect): Promise<void> {
+  return new Promise((resolve) => {
+    const socket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+    const done = () => {
+      try {
+        socket.close();
+      } catch {
+        /* closed already */
+      }
+      resolve();
+    };
+    socket.on('error', (error) => {
+      console.warn(`BitChord: Connect mDNS on ${address} failed:`, error);
+      done();
+    });
+    socket.on('message', (packet, rinfo) => collect(packet, rinfo.address));
+    socket.bind(0, address, () => {
+      try {
+        socket.setMulticastInterface(address);
+        socket.setMulticastTTL(255);
+        socket.send(query, port, MDNS_GROUP);
+        // Twice: the first packet on a link that just came up is often lost.
+        setTimeout(() => socket.send(query, port, MDNS_GROUP), 300);
+      } catch {
+        return done();
+      }
+      setTimeout(done, waitMs);
+    });
+  });
+}
+
+let multicastFailure = '';
+
+/**
+ * The standard mDNS port, joined on every interface and asked by multicast.
+ * A host firewall commonly lets mDNS multicast through while dropping the
+ * unicast answer to an ephemeral port: UFW's default rules accept only
+ * `224.0.0.251:5353` inbound, and the kernel then logs the phone's reply
+ * (`SRC=phone DST=this-pc SPT=5353 DPT=<ephemeral> PROTO=UDP`) as blocked -
+ * visible in tcpdump, never delivered to the socket the query came from.
+ * Asking from this port, without the QU bit, has the phone answer the group
+ * instead, which those rules do accept.
+ *
+ * Windows keeps 5353 for its own responder, so failing to bind there is
+ * expected and must not disturb the ephemeral sockets.
+ */
+function askMulticast(port: number, query: Buffer, waitMs: number, collect: Collect): Promise<void> {
+  return new Promise((resolve) => {
+    const socket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+    let settled = false;
+    let bound = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      try {
+        socket.close();
+      } catch {
+        /* closed already */
+      }
+      resolve();
+    };
+    socket.on('error', (error) => {
+      // Only failing to bind the port ends this listener; once bound, a send that fails on one
+      // interface is reported to its own callback and the others keep listening.
+      if (bound) return;
+      // Once per process, not once per scan: a machine without the port logs once.
+      if (!multicastFailure) {
+        multicastFailure = String(error);
+        console.warn(`BitChord: Connect mDNS multicast on ${port} unavailable:`, error);
+      }
+      done();
+    });
+    socket.on('message', (packet, rinfo) => collect(packet, rinfo.address));
+    socket.bind(port, () => {
+      bound = true;
+      const addresses = ipv4Interfaces();
+      let joined = 0;
+      for (const address of addresses) {
+        try {
+          socket.addMembership(MDNS_GROUP, address);
+          joined += 1;
+        } catch {
+          /* an interface without multicast is one less way to hear the phone */
+        }
+      }
+      if (!joined) return done();
+      const send = () => {
+        for (const address of addresses) {
           try {
             socket.setMulticastInterface(address);
-            socket.setMulticastTTL(255);
-            socket.send(query, MDNS_PORT, MDNS_GROUP);
-            // Twice: the first packet on a link that just came up is often lost.
-            setTimeout(() => socket.send(query, MDNS_PORT, MDNS_GROUP), 300);
+            // A failed send arrives here, not as a socket 'error': that interface is skipped.
+            socket.send(query, port, MDNS_GROUP, () => {});
           } catch {
-            return done();
+            /* that interface's send failed; the others and the unicast queries remain */
           }
-          setTimeout(done, waitMs);
-        });
-      }),
-  );
-  await Promise.all(sockets);
-  return [...found.values()];
+        }
+      };
+      try {
+        socket.setMulticastTTL(255);
+        send();
+        setTimeout(send, 300);
+      } catch {
+        return done();
+      }
+      setTimeout(done, waitMs);
+    });
+  });
 }
 
 /** This computer's IPv4 addresses, the loopback and link-local ones left out. */
@@ -146,12 +238,12 @@ function encodeName(name: string): Buffer {
   return Buffer.concat([...parts.map((p) => Buffer.concat([Buffer.from([Buffer.byteLength(p)]), Buffer.from(p)])), Buffer.from([0])]);
 }
 
-export function encodeQuery(name: string): Buffer {
+export function encodeQuery(name: string, unicast = true): Buffer {
   const header = Buffer.alloc(12);
   header.writeUInt16BE(1, 4); // one question
   const tail = Buffer.alloc(4);
   tail.writeUInt16BE(TYPE_PTR, 0);
-  tail.writeUInt16BE(UNICAST_RESPONSE | 1, 2);
+  tail.writeUInt16BE((unicast ? UNICAST_RESPONSE : 0) | 1, 2);
   return Buffer.concat([header, encodeName(name), tail]);
 }
 
@@ -187,6 +279,36 @@ interface DnsRecord {
   dataAt: number;
 }
 
+/**
+ * The best of a host's IPv4 addresses: the one sharing the longest prefix
+ * with [from], the address the announcement actually came from. A phone can
+ * advertise several (Wi-Fi, a VPN, a stale lease); the first is not
+ * necessarily the one this computer can reach.
+ */
+export function closestAddress(addresses: string[], from: string): string | null {
+  const usable = addresses
+    .map((address) => address.trim())
+    .filter((address) => /^\d{1,3}(\.\d{1,3}){3}$/.test(address))
+    .filter((address) => !address.startsWith('0.') && !address.startsWith('127.') && !address.startsWith('169.254.') && address !== '255.255.255.255');
+  if (!usable.length) return null;
+  const bits = (address: string): number =>
+    address.split('.').reduce((value, octet) => ((value << 8) | (Number(octet) & 0xff)) >>> 0, 0) >>> 0;
+  const source = bits(from);
+  let best = usable[0]!;
+  let bestScore = -1;
+  for (const address of usable) {
+    const diff = (bits(address) ^ source) >>> 0;
+    const score = diff === 0 ? 32 : Math.clz32(diff);
+    if (score > bestScore) {
+      best = address;
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
+const addressOf = (data: Buffer): string | null => (data.length === 4 ? [...data].join('.') : null);
+
 /** Every PTR/SRV/TXT/A record in a response, then the services they add up to. */
 export function parseResponse(packet: Buffer, from: string): Found[] {
   try {
@@ -201,22 +323,42 @@ export function parseResponse(packet: Buffer, from: string): Found[] {
       const type = packet.readUInt16BE(next);
       const len = packet.readUInt16BE(next + 8);
       const dataAt = next + 10;
-      records.push({ name: name.toLowerCase(), type, data: packet.subarray(dataAt, dataAt + len), dataAt });
+      records.push({ name, type, data: packet.subarray(dataAt, dataAt + len), dataAt });
       at = dataAt + len;
     }
 
-    const instances = records
-      .filter((r) => r.type === TYPE_PTR && r.name === SERVICE.toLowerCase())
-      .map((r) => readName(packet, r.dataAt)[0]);
+    const service = SERVICE.toLowerCase();
+    const instances: string[] = [];
+    const seen = new Set<string>();
+    const addInstance = (name: string) => {
+      const key = name.toLowerCase();
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      instances.push(name);
+    };
+    for (const record of records) {
+      if (record.type === TYPE_PTR && record.name.toLowerCase() === service) addInstance(readName(packet, record.dataAt)[0]);
+    }
+    // The PTR and the instance's own records are not guaranteed to share a
+    // datagram (a large answer is split, and records refresh on their own
+    // TTLs). An SRV owner under the service names the same instance, so it can
+    // stand in for a PTR that arrived in another packet or was suppressed.
+    for (const record of records) {
+      if (record.type === TYPE_SRV && record.name.toLowerCase().endsWith(`.${service}`)) addInstance(record.name);
+    }
+
     return instances.flatMap((instance) => {
       const key = instance.toLowerCase();
-      const srv = records.find((r) => r.type === TYPE_SRV && r.name === key);
+      const srv = records.find((r) => r.type === TYPE_SRV && r.name.toLowerCase() === key);
       if (!srv) return [];
       const port = srv.data.readUInt16BE(4);
-      const target = readName(packet, srv.dataAt + 6)[0].toLowerCase();
-      const a = records.find((r) => r.type === TYPE_A && r.name === target && r.data.length === 4);
-      const host = a ? [...a.data].join('.') : from;
-      const txt = records.find((r) => r.type === TYPE_TXT && r.name === key);
+      const target = readName(packet, srv.dataAt + 6)[0];
+      const addresses = records
+        .filter((r) => r.type === TYPE_A && r.name.toLowerCase() === target.toLowerCase())
+        .map((r) => addressOf(r.data))
+        .filter((a): a is string => !!a);
+      const host = closestAddress(addresses, from) ?? from;
+      const txt = records.find((r) => r.type === TYPE_TXT && r.name.toLowerCase() === key);
       const attrs = txt ? parseTxt(txt.data) : {};
       return [
         {
@@ -228,7 +370,11 @@ export function parseResponse(packet: Buffer, from: string): Found[] {
         },
       ];
     });
-  } catch {
+  } catch (error) {
+    // A malformed datagram must not take discovery down, but it must not be
+    // invisible either: a packet that never parses looks exactly like a phone
+    // that never answered.
+    console.warn('BitChord: Connect mDNS response could not be parsed:', error);
     return [];
   }
 }

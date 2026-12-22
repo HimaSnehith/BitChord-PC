@@ -118,6 +118,7 @@ vi.mock('@/data/music/queries', () => ({
 
 import {
   cancelAlbumDownload,
+  cancelDownload,
   collectionDownloadProgress,
   downloadAlbum,
   downloadTrack,
@@ -494,6 +495,82 @@ describe('downloadTrack', () => {
     await removeAlbumDownloads('Whenever You Need Somebody', albumTracks);
     expect(mockDesktopRemove).toHaveBeenCalledWith('C:\\Music\\BitChord\\songs\\Track One.m4a');
     expect(useDownloads.getState().downloaded['alb1']).toBeUndefined();
+  });
+
+  it('allows immediate re-download of a song or collection right after cancelling', async () => {
+    const mp4Bytes = new Uint8Array([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x4d, 0x34, 0x41]);
+    let resolveFirstFetch: (() => void) | undefined;
+    let firstCall = true;
+    let blockedInFetch = false;
+    mockAddonStreamFor.mockResolvedValue(null);
+    mockLookupLyrics.mockResolvedValue(null);
+    mockFetchTrackAudio.mockImplementation(async (_id: string, signal?: AbortSignal) => {
+      if (firstCall) {
+        firstCall = false;
+        blockedInFetch = true;
+        await new Promise<void>((resolve, reject) => {
+          resolveFirstFetch = resolve;
+          if (signal?.aborted) {
+            reject(new DOMException('Aborted', 'AbortError'));
+            return;
+          }
+          signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+        });
+      }
+      return {
+        bytes: mp4Bytes.buffer.slice(0),
+        musicVideo: false,
+        mime: 'audio/mp4; codecs="mp4a.40.2"',
+      };
+    });
+
+    const playlistTrack: Track = {
+      videoId: 'vid-cancel-retry',
+      title: 'Retry Track',
+      artists: [{ id: 'UC_R', name: 'Artist' }],
+      album: null,
+      durationSec: 180,
+      explicit: false,
+      thumbnail: null,
+      index: 1,
+      plays: null,
+    };
+
+    const firstBatch = downloadAlbum('VLPL_retry', 'Retry Playlist', [playlistTrack]);
+    await vi.waitFor(() => {
+      expect(useDownloads.getState().collections['VLPL_retry']).toBeDefined();
+      expect(blockedInFetch).toBe(true);
+    });
+
+    // User clicks the cancel icon beside ⋯, then immediately re-downloads the song.
+    cancelAlbumDownload('VLPL_retry');
+    expect(useDownloads.getState().collections['VLPL_retry']).toBeUndefined();
+    expect(useDownloads.getState().active['vid-cancel-retry']).toBeUndefined();
+
+    const retryOk = await downloadTrack(playlistTrack);
+    expect(retryOk).toBe(true);
+    expect(useDownloads.getState().downloaded['vid-cancel-retry']).toBeDefined();
+    expect(mockToast).not.toHaveBeenCalledWith('Already downloading');
+
+    resolveFirstFetch?.();
+    await firstBatch;
+
+    // Single-track cancel + immediate retry also clears synchronously and succeeds.
+    useDownloads.setState({ downloaded: {}, meta: {}, active: {} });
+    firstCall = true;
+    blockedInFetch = false;
+    const firstSingle = downloadTrack(playlistTrack);
+    await vi.waitFor(() => {
+      expect(blockedInFetch).toBe(true);
+    });
+    cancelDownload('vid-cancel-retry');
+    expect(useDownloads.getState().active['vid-cancel-retry']).toBeUndefined();
+
+    const secondSingleOk = await downloadTrack(playlistTrack);
+    expect(secondSingleOk).toBe(true);
+    expect(useDownloads.getState().downloaded['vid-cancel-retry']).toBeDefined();
+    resolveFirstFetch?.();
+    await firstSingle;
   });
 });
 

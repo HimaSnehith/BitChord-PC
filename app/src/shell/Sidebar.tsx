@@ -17,6 +17,7 @@ import {
   SongsIcon,
   type NavIconProps,
 } from '@/components/icons/NavIcons';
+import { Artwork } from '@/components/music/Artwork';
 import { hrefFor } from '@/components/music/links';
 import { isQueueSourceCurrent } from '@/components/music/nowPlayingMatch';
 import { PlayingIndicator } from '@/components/music/PlayingIndicator';
@@ -157,8 +158,12 @@ function LibraryNav({ onNavigate }: { onNavigate: () => void }) {
           return (
             <li key={playlist.id}>
               <SectionNavLink to={hrefFor(playlist) ?? '/library/playlists'} className={item} onNavigate={onNavigate}>
-                <span className={icon}>
-                  <ListMusic size={17} strokeWidth={1.8} />
+                <span className={playlist.thumbnail ? 'size-6 flex-none overflow-hidden rounded-[6px]' : icon}>
+                  {playlist.thumbnail ? (
+                    <Artwork src={playlist.thumbnail} displayWidth={48} radius="6px" />
+                  ) : (
+                    <ListMusic size={17} strokeWidth={1.8} />
+                  )}
                 </span>
                 <span className={navLabel}>{playlist.title}</span>
                 {isCurrent && (

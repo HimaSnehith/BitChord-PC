@@ -30,6 +30,7 @@ import { useLyrics } from '@/lyrics/useLyrics';
 import { Credits, PageLink, pageLink } from './Lcd';
 import { LyricsPanel, preloadLyricFont } from './LyricsPanel';
 import { MeshBackdrop } from './MeshBackdrop';
+import { MixingLabel } from './MixingLabel';
 import { albumPageFor } from './nowPlayingLinks';
 import { UpNext } from './UpNext';
 import { MixWindowHighlight, NerdStats } from './NerdStats';
@@ -111,7 +112,7 @@ function useWindowFullScreen(open: boolean): { maximized: boolean; fullscreen: b
 
 /** The seek line under the track's names: thicker on hover, with the times beneath its ends. */
 function Scrubber({ paused = false }: { paused?: boolean }) {
-  const { bar, elapsed, remaining, mixLabel, dragging, handlers } = useScrubber(paused);
+  const { bar, elapsed, remaining, mixLabel, qualityLabel, dragging, handlers } = useScrubber(paused);
   const { sheenVisible } = useVersionSwitching();
   return (
     <div className="group/scrub" data-dragging={dragging || undefined}>
@@ -138,24 +139,13 @@ function Scrubber({ paused = false }: { paused?: boolean }) {
       <div className="relative mt-0.5 flex justify-between type-[500_11px/14px] tabular-nums text-tertiary">
         <span ref={elapsed} />
         {/* The phone's badge between the timestamps: Lossless, Hi-Res Lossless, High quality, Upgrading quality. */}
-        <span className="pointer-events-none absolute inset-x-0 flex justify-center">
-          <QualityBadge />
-        </span>
         <span
-          ref={mixLabel}
-          role="button"
-          tabIndex={-1}
-          onClick={(e) => {
-            if (!usePlayer.getState().mixing) return;
-            e.stopPropagation();
-            useUi.getState().setAutomixOverviewOpen(true);
-          }}
-          className="pointer-events-none absolute inset-x-0 text-center text-secondary opacity-0 data-active:pointer-events-auto data-active:cursor-pointer"
-          data-active={usePlayer((s) => s.mixing) || undefined}
-          aria-hidden="true"
+          ref={qualityLabel}
+          className="pointer-events-none absolute inset-x-0 flex justify-center will-change-[opacity,transform] [&[data-hidden]_button]:pointer-events-none"
         >
-          Mixing
+          <QualityBadge preserveDuringMix />
         </span>
+        <MixingLabel labelRef={mixLabel} className="absolute inset-x-0 flex justify-center text-secondary" />
         <span ref={remaining} />
       </div>
     </div>

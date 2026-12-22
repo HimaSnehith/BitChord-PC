@@ -51,6 +51,7 @@ import type { Track } from '@/data/music/types';
 import { ensureAddonsLoaded, useAddons } from '@/addons/store';
 import { useUpgrades } from '@/addons/upgrade';
 import { config } from '@/config';
+import { getDesktopLogHeading } from '@/desktop';
 import { useParty } from '@/party/listenTogether';
 import {
   cancelDownload,
@@ -85,6 +86,8 @@ import {
 import { useTrackLog } from '@/playback/trackLog';
 import { useVersionSwitch, versionsOf } from '@/playback/versionSwitch';
 import { PillLoader } from '@/components/PillLoader';
+import { artistCredits, artistOpenTarget } from '@/lib/artistCredits';
+import { ArtistChoices } from './ArtistChoices';
 import { describeStream } from '@/shell/NerdStats';
 import { albumPageFor, artistPageFor } from '@/shell/nowPlayingLinks';
 import { openSongInfo } from '@/shell/SongInfoDialog';
@@ -447,7 +450,7 @@ function NowPlayingItems({ track, onClose }: { track: Track; onClose: () => void
   const missing = useVersionSwitch((s) => s.missing.includes(track.videoId));
   if (!current || !ownSong) return null;
 
-  const isVideo = versions.data?.isVideo ?? !track.album;
+  const isVideo = versions.data?.isVideo ?? track.video ?? !track.album;
   const onAddon = stream?.mode === 'addon';
   const copyRow = config.desktop && (addonsOn || onAddon);
   const versionRow = !inParty;
@@ -508,12 +511,14 @@ function NowPlayingItems({ track, onClose }: { track: Track; onClose: () => void
   );
 }
 
-/** The phone's Copy log: this track's log lines, then its stats for nerds. */
-function copyLog(track: Track) {
+/** Formats the copied debug log text for [track], prepending the desktop heading when running in Electron. */
+export function formatCopyLogText(track: Track): { text: string; lineCount: number } {
   const np = usePlayer.getState().nowPlaying;
   const ids = new Set([track.videoId, ...(np?.videoId === track.videoId ? (np.aliasVideoIds ?? []) : [])]);
   const lines = useTrackLog.getState().lines.filter((line) => line.about && ids.has(line.about));
+  const heading = getDesktopLogHeading();
   const text = [
+    ...(heading ? [heading] : []),
     `${track.title} — ${track.artists.map((a) => a.name).join(', ')} (${track.videoId})`,
     ...lines.map((line) => `+${(line.t / 1000).toFixed(3)}s ${line.level.toUpperCase()[0]} ${line.message}`),
   ];
@@ -525,7 +530,13 @@ function copyLog(track: Track) {
     if (np.format) text.push(`Format: ${np.format}`);
     if (np.loudnessDb != null) text.push(`Loudness: ${np.loudnessDb.toFixed(1)} dB`);
   }
-  void copyText(text.join('\n'), `Copied ${lines.length} log line${lines.length === 1 ? '' : 's'}`);
+  return { text: text.join('\n'), lineCount: lines.length };
+}
+
+/** The phone's Copy log: this track's log lines, then its stats for nerds. */
+function copyLog(track: Track) {
+  const { text, lineCount } = formatCopyLogText(track);
+  void copyText(text, `Copied ${lineCount} log line${lineCount === 1 ? '' : 's'}`);
 }
 
 /** Android-parity Download row: stays open to show live progress ring + %, flips to Downloaded, then auto-collapses. */
@@ -620,7 +631,7 @@ function TrackMenuItems({
   source?: QueueSource | null;
   onClose: () => void;
 }) {
-  const [view, setView] = useState<'main' | 'playlists' | 'sleep-timer' | 'lyrics-offset'>('main');
+  const [view, setView] = useState<'main' | 'playlists' | 'sleep-timer' | 'lyrics-offset' | 'artist'>('main');
   const signedIn = useSignedIn();
   const automix = usePlayer((s) => s.automix);
   const lyricsOffsetMs = useLyricsSettings((s) => s.offsetMs);
@@ -629,30 +640,8 @@ function TrackMenuItems({
   const navigate = useNavigate();
   const removeFromPlaylist = useRemoveFromPlaylist();
   const removeFromHistory = useRemoveFromHistory();
-
-  if (view === 'playlists') {
-    return <PlaylistChoices videoId={track.videoId} onDone={onClose} onBack={() => setView('main')} />;
-  }
-  if (view === 'sleep-timer') {
-    return <SleepTimerChoices onBack={() => setView('main')} onDone={onClose} />;
-  }
-  if (view === 'lyrics-offset') {
-    return <LyricsOffsetChoices onBack={() => setView('main')} />;
-  }
-
-  const { playNext, addToQueue, startRadio } = usePlayer.getState();
-  const nowPlaying = variant === 'now-playing';
-  const isAddonTrack = isAddonKey(track.videoId);
-  const removal = !nowPlaying && signedIn && !isAddonTrack ? (track.removal ?? null) : null;
-  const historyToken =
-    !nowPlaying && signedIn && !isAddonTrack && (track.historyToken ?? null) && (!source || source.type === 'library')
-      ? track.historyToken!
-      : null;
-  const showPlaylistGroup = (signedIn && !isAddonTrack) || !!removal;
-  const artistNames = track.artists.map((a) => a.name).filter(Boolean).join(', ');
-  const showAlbum = !isAddonTrack && Boolean(track.album?.id || track.album?.name || nowPlaying);
-  const showArtist = !isAddonTrack && track.artists.length > 0;
-  const fallbackQuery = [track.title, artistNames].filter(Boolean).join(' ');
+  // The same credits the LCD links: a single unlinked byline ("A & B") is split into its names.
+  const artistTarget = artistOpenTarget(artistCredits('', track.artists));
 
   /** Opens a page whose address may need a lookup first; the full player closes as the route changes. */
   const go = (resolve: () => Promise<string>) => {
@@ -664,6 +653,39 @@ function TrackMenuItems({
       })
       .catch(() => toast('Couldn’t open that page'));
   };
+
+  if (view === 'playlists') {
+    return <PlaylistChoices videoId={track.videoId} onDone={onClose} onBack={() => setView('main')} />;
+  }
+  if (view === 'sleep-timer') {
+    return <SleepTimerChoices onBack={() => setView('main')} onDone={onClose} />;
+  }
+  if (view === 'lyrics-offset') {
+    return <LyricsOffsetChoices onBack={() => setView('main')} />;
+  }
+  if (view === 'artist' && artistTarget?.pick) {
+    return (
+      <ArtistChoices
+        artists={artistTarget.artists}
+        onBack={() => setView('main')}
+        onPick={(artist) => go(() => artistPageFor(track.videoId, artist))}
+      />
+    );
+  }
+
+  const { playNext, addToQueue, startRadio } = usePlayer.getState();
+  const nowPlaying = variant === 'now-playing';
+  const isAddonTrack = isAddonKey(track.videoId);
+  const removal = !nowPlaying && signedIn && !isAddonTrack ? (track.removal ?? null) : null;
+  const historyToken =
+    !nowPlaying && signedIn && !isAddonTrack && (track.historyToken ?? null) && (!source || source.type === 'library')
+      ? track.historyToken!
+      : null;
+  const showPlaylistGroup = (signedIn && !isAddonTrack) || !!removal;
+  const artistNames = artistTarget?.artists.map((a) => a.name).join(', ') ?? '';
+  const showAlbum = !isAddonTrack && Boolean(track.album?.id || track.album?.name || nowPlaying);
+  const showArtist = !isAddonTrack && artistTarget !== null;
+  const fallbackQuery = [track.title, artistNames].filter(Boolean).join(' ');
 
   return (
     <>
@@ -751,7 +773,14 @@ function TrackMenuItems({
         <MenuItem
           icon={<ArtistIcon size={17} />}
           description={artistNames || null}
-          onSelect={() => go(() => artistPageFor(track.videoId, track.artists[0]!))}
+          onSelect={() => {
+            if (!artistTarget) return;
+            if (artistTarget.pick) {
+              setView('artist');
+            } else {
+              go(() => artistPageFor(track.videoId, artistTarget.artists[0]!));
+            }
+          }}
         >
           Open artist
         </MenuItem>

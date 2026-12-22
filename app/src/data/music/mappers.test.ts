@@ -1,8 +1,19 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { YTMusic } from 'youtubei.js';
-import { firstBrowseArtwork, mapAlbum, mapArtist, mapCategories, mapHome, mapPlaylist, mapSearch, mapShelves, mapSuggestions } from './mappers';
+import { Parser, YTMusic } from 'youtubei.js';
+import {
+  firstBrowseArtwork,
+  mapAlbum,
+  mapArtist,
+  mapCategories,
+  mapHome,
+  mapHomeResponse,
+  mapPlaylist,
+  mapSearch,
+  mapShelves,
+  mapSuggestions,
+} from './mappers';
 import type { BrowsePage } from './types';
 
 // Real responses captured by scripts/capture-fixtures.mjs (prompt §0:
@@ -29,6 +40,60 @@ describe('home', () => {
     }
     // This capture (signed out) holds playlist and album carousels only.
     expect(shelves.every((s) => s.layout === 'square' || s.layout === 'video')).toBe(true);
+  });
+
+  it('tolerates MusicGridCarouselShelfView and other unknown shelves in home responses and continuations', () => {
+    const raw = fixture('browse-home');
+    const expected = mapHome(new YTMusic.HomeFeed(response('browse-home'), actions));
+
+    const tabContents = raw.contents.singleColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.sectionListRenderer.contents;
+    const firstCarousel = tabContents[0];
+    const firstTwoRow = firstCarousel.musicCarouselShelfRenderer.contents[0];
+
+    // Unrecognized view model with non-standard items: skipped without crashing the feed.
+    const withUnknown = structuredClone(raw);
+    withUnknown.contents.singleColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.sectionListRenderer.contents.unshift({
+      musicGridCarouselShelfViewModel: {
+        header: { sectionHeaderViewModel: { headline: { content: 'Speed dial' } } },
+        contents: [{ unknownGridItemViewModel: { title: 'Ignored' } }],
+      },
+    });
+    const parsedUnknown = mapHomeResponse(Parser.parseResponse(withUnknown));
+    expect(parsedUnknown.shelves).toEqual(expected);
+    expect(parsedUnknown.continuation).toBeTruthy();
+
+    // View model carrying mappable MusicTwoRowItems: mapped as a shelf.
+    const withMappable = structuredClone(raw);
+    withMappable.contents.singleColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.sectionListRenderer.contents.unshift({
+      musicGridCarouselShelfViewModel: {
+        header: { sectionHeaderViewModel: { headline: { content: 'Speed dial' } } },
+        contents: [firstTwoRow],
+      },
+    });
+    const parsedMappable = mapHomeResponse(Parser.parseResponse(withMappable));
+    expect(parsedMappable.shelves[0]?.title).toBe('Speed dial');
+    expect(parsedMappable.shelves.slice(1)).toEqual(expected);
+
+    // Continuation with MusicGridCarouselShelfView + MusicCarouselShelf.
+    const contRaw = {
+      continuationContents: {
+        sectionListContinuation: {
+          contents: [
+            {
+              musicGridCarouselShelfViewModel: {
+                header: { sectionHeaderViewModel: { headline: { content: 'Speed dial' } } },
+                contents: [{ unknownGridItemViewModel: { title: 'Ignored' } }],
+              },
+            },
+            firstCarousel,
+          ],
+          continuations: [{ nextContinuationData: { continuation: 'next-token-123' } }],
+        },
+      },
+    };
+    const parsedCont = mapHomeResponse(Parser.parseResponse(contRaw));
+    expect(parsedCont.shelves).toEqual([expected[0]]);
+    expect(parsedCont.continuation).toBe('next-token-123');
   });
 });
 

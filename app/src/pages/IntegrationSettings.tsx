@@ -213,6 +213,8 @@ export function DiscordSettings() {
   const setEnabled = useDiscordEnabled();
   const options = useDiscordOptions((s) => s.options);
   const set = useDiscordOptions((s) => s.set);
+  const showAudioQuality = useDiscordOptions((s) => s.showAudioQuality);
+  const setShowAudioQuality = useDiscordOptions((s) => s.setShowAudioQuality);
   if (status.state !== 'ready' || !status.discord.available || !status.discord.connected) return null;
   const on = status.discord.enabled;
   return (
@@ -248,6 +250,12 @@ export function DiscordSettings() {
               detail="Member lists show the song title instead of the artist."
               checked={options.useDetails}
               onChange={(v) => set({ useDetails: v })}
+            />
+            <Toggle
+              label="Show audio quality"
+              detail="Hi-Res, lossless and Dolby specs on the presence card"
+              checked={showAudioQuality}
+              onChange={setShowAudioQuality}
             />
             <Toggle label="Listen button" checked={options.button1Visible} onChange={(v) => set({ button1Visible: v })} />
             {options.button1Visible && (

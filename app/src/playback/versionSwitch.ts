@@ -3,6 +3,7 @@ import { fetchWatchNext, searchSongs, searchVideos } from '@/data/music/api';
 import type { Track } from '@/data/music/types';
 import { queries, ranked } from '@/data/match/trackMatcher';
 import { ytAuthSnapshot } from '@/extension/useYtAuth';
+import { MUSIC_VIDEO_TYPE_ATV as ATV, musicVideoTypeFromRaw } from '@/data/music/videoType';
 import { trackLog } from './trackLog';
 
 /**
@@ -60,7 +61,6 @@ export class VersionTimeMap {
 // ── Reading the watch queue ──────────────────────────────────────────────────────────────
 
 type Raw = Record<string, unknown>;
-const ATV = 'MUSIC_VIDEO_TYPE_ATV';
 
 function collect(root: unknown, key: string, out: Raw[] = []): Raw[] {
   if (Array.isArray(root)) root.forEach((v) => collect(v, key, out));
@@ -79,8 +79,7 @@ const runs = (v: unknown): string =>
 
 /** The row's music-video type: ATV for the song, OMV or UGC for a video; null when YouTube left it out. */
 function videoType(row: Raw): string | null {
-  const config = obj(obj(obj(obj(row.navigationEndpoint)?.watchEndpoint)?.watchEndpointMusicSupportedConfigs)?.watchEndpointMusicConfig);
-  return typeof config?.musicVideoType === 'string' ? config.musicVideoType : null;
+  return musicVideoTypeFromRaw(row.navigationEndpoint);
 }
 
 function secondsOf(text: string): number | null {
@@ -211,7 +210,10 @@ const artistLine = (track: Track) => track.artists.map((a) => a.name).join(', ')
  */
 export async function otherVersionOf(track: Track): Promise<{ track: Track; isVideo: boolean; map: VersionTimeMap | null } | null> {
   const info = await versionsOf(track);
-  if (info.official) return { track: info.official.track, isVideo: !info.isVideo, map: info.official.map };
+  // The other cut carries its shape, so the queue and Up Next draw it as what it is.
+  if (info.official) {
+    return { track: { ...info.official.track, video: !info.isVideo }, isVideo: !info.isVideo, map: info.official.map };
+  }
   const wantVideo = !info.isVideo;
   // A queue row from a top-result card can carry no credits; YouTube's own row for it always does.
   const artist = artistLine(track) || (info.self ? artistLine(info.self) : '');
@@ -231,7 +233,7 @@ export async function otherVersionOf(track: Track): Promise<{ track: Track; isVi
     if (best) {
       trackLog.d(`versions: no official pair; '${track.title}' -> '${best.title}' (${best.track.videoId}) by search`, track.videoId);
       rememberPair(track, info.isVideo, best.track, null);
-      return { track: best.track, isVideo: wantVideo, map: null };
+      return { track: { ...best.track, video: wantVideo }, isVideo: wantVideo, map: null };
     }
   }
   trackLog.w(`versions: no ${wantVideo ? 'video' : 'song'} version of '${track.title}'`, track.videoId);

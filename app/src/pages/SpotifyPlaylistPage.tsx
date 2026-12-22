@@ -2,6 +2,7 @@ import { useMutation } from '@tanstack/react-query';
 import { ListPlus } from 'lucide-react';
 import { useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
+import { AlbumActions, spotifyPlaylistShareUrl, useTrackListControls } from '@/components/music/AlbumActions';
 import { DetailHeader, detailButton } from '@/components/music/DetailHeader';
 import { playList, shuffleList } from '@/components/music/play';
 import { EmptyState, LoadError, NeedsExtension } from '@/components/music/States';
@@ -30,13 +31,14 @@ export default function SpotifyPlaylistPage() {
   const info = useSpotifyPlaylistInfo(id);
   const rows = useSpotifyRows(id);
   usePageTint(useArtworkColor(info.data?.imageUrl));
+  const controls = useTrackListControls(rows.rows);
 
   if (extension.state === 'missing') return <NeedsExtension what="your Spotify playlists" />;
   if (!signedIn) return <EmptyState title="Sign in to Spotify" detail="Open Spotify in the sidebar to connect your account." />;
   if (rows.status === 'error' && !rows.rows.length) return <LoadError error={rows.error} onRetry={rows.retry} />;
   if (!info.data || (rows.status === 'loading' && !rows.rows.length)) return <PlaylistSkeleton />;
 
-  const playable = rows.rows.filter((t) => !t.unavailable);
+  const playable = controls.playableTracks;
   const missing = rows.rows.filter((t) => t.unavailable === 'missing');
   const total = Math.max(rows.total, info.data.total);
   const meta = [
@@ -67,8 +69,45 @@ export default function SpotifyPlaylistPage() {
         onPlay={() => playList(playable, 0, context)}
         onShuffle={() => shuffleList(playable, context)}
         extra={<ImportButton title={info.data.name} videoIds={playable.map((t) => t.videoId)} ready={rows.matching === 0} />}
+        rightActions={
+          <AlbumActions
+            albumId={`spotify:${id}`}
+            albumTitle={info.data.name}
+            tracks={controls.sortedTracks}
+            context={context}
+            sort={controls.sortOrder}
+            onChangeSort={controls.setSortOrder}
+            searchOpen={controls.searchOpen}
+            searchQuery={controls.searchQuery}
+            matchCount={controls.visibleTracks.length}
+            totalCount={controls.sortedTracks.length}
+            onOpenSearch={controls.openSearch}
+            onSearchChange={controls.setSearchQuery}
+            onCloseSearch={controls.closeSearch}
+            kind="playlist"
+            shareUrl={spotifyPlaylistShareUrl(id)}
+          />
+        }
       />
-      <TrackList tracks={rows.rows} variant="playlist" source={context.source} />
+      {controls.visibleTracks.length > 0 || !controls.normalizedQuery ? (
+        <TrackList
+          tracks={controls.visibleTracks}
+          variant="playlist"
+          source={context.source}
+          onPlayTrack={
+            controls.normalizedQuery
+              ? (track) => {
+                  const index = playable.findIndex((candidate) => candidate.videoId === track.videoId);
+                  playList(playable, Math.max(0, index), context);
+                }
+              : undefined
+          }
+        />
+      ) : (
+        <div className="mx-(--body-gutter) py-10 text-center type-body text-secondary">
+          No songs matching “{controls.searchQuery.trim()}”
+        </div>
+      )}
       <footer className={detailFooter}>
         <p>From Spotify. Songs are matched to YouTube Music by title, artist and length.</p>
       </footer>
