@@ -37,7 +37,9 @@ import { notifyMonochromeUnauthorized, prepareMonochromeRequest } from './monoch
  * a staging deployment. Empty: addon auth isn't configured in this build.
  */
 declare const __ADDON_AUTH_URL__: string;
-const AUTH_URL = (process.env.BITCHORD_ADDON_AUTH_URL || __ADDON_AUTH_URL__).trim().replace(/\/+$/, '');
+const AUTH_URL = (process.env.BITCHORD_ADDON_AUTH_URL || (typeof __ADDON_AUTH_URL__ !== 'undefined' ? __ADDON_AUTH_URL__ : ''))
+  .trim()
+  .replace(/\/+$/, '');
 
 const TOKEN_HEADER = 'X-BitChord-Token';
 const PROOF_HEADER = 'X-BitChord-Proof';

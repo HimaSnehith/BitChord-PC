@@ -70,6 +70,9 @@ export async function prepareExclusiveAddonPayload(
     const assembled = await fetchManifestAudio(resolved.url, resolved.transport, resolved.format.codec, () => {}, signal);
     return { bytes: assembled.bytes };
   }
+  if (/^(https?|bitchord-addon):\/\//i.test(resolved.url)) {
+    return { url: resolved.url };
+  }
   const response = await fetch(resolved.url, { credentials: 'omit', signal });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return { bytes: new Uint8Array(await response.arrayBuffer()) };

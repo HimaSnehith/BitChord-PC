@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
+import { notifyMonochromeUnauthorized, prepareMonochromeRequest } from './monochrome';
 
 /** Bit-Perfect is Windows-only (WASAPI Exclusive); macOS and Linux keep the shared Chromium output. */
 export type ExclusiveBackend = 'wasapi' | 'none';
@@ -304,20 +305,31 @@ function closeStreamProxy(): void {
 async function openLoopbackHttpProxy(remoteUrl: string): Promise<string> {
   closeStreamProxy();
   const userAgent = `BitChord/v${app.getVersion()} (desktop; ${process.platform})`;
+  const parsed = new URL(remoteUrl);
+  const targetUrl = parsed.protocol === 'bitchord-addon:' ? `https://${parsed.host}${parsed.pathname}${parsed.search}` : remoteUrl;
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const abort = new AbortController();
-    res.on('close', () => abort.abort());
+    let upstreamStream: Readable | null = null;
+    res.on('close', () => {
+      abort.abort();
+      upstreamStream?.destroy();
+    });
     try {
       const headers: Record<string, string> = { 'User-Agent': userAgent };
       if (typeof req.headers.range === 'string') headers.Range = req.headers.range;
+      const prepared = prepareMonochromeRequest(targetUrl, headers);
       const method = req.method === 'HEAD' ? 'HEAD' : 'GET';
-      const upstream = await net.fetch(remoteUrl, {
+      const upstream = await net.fetch(prepared.url, {
         method,
         headers,
         credentials: 'omit',
         signal: abort.signal,
         bypassCustomProtocolHandlers: true,
+        ...(headers.Range && { cache: 'no-store' }),
       });
+      if (upstream.status === 401 && prepared.protectedHost) {
+        notifyMonochromeUnauthorized(prepared.url);
+      }
       const outHeaders: Record<string, string> = {};
       for (const name of ['content-type', 'content-length', 'content-range', 'accept-ranges']) {
         const v = upstream.headers.get(name);
@@ -328,10 +340,14 @@ async function openLoopbackHttpProxy(remoteUrl: string): Promise<string> {
         res.end();
         return;
       }
-      Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]).pipe(res);
+      upstreamStream = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]);
+      upstreamStream.on('error', () => {
+        if (!res.destroyed) res.destroy();
+      });
+      upstreamStream.pipe(res);
     } catch {
       if (!res.headersSent) res.writeHead(502);
-      res.end();
+      if (!res.destroyed) res.end();
     }
   });
 
@@ -416,7 +432,7 @@ export async function startExclusivePlayback(options: ExclusiveStartOptions): Pr
   }
 
   let sourcePath = typeof options.path === 'string' ? options.path : undefined;
-  if (!sourcePath && !bytes && typeof options.url === 'string' && /^https?:\/\//i.test(options.url)) {
+  if (!sourcePath && !bytes && typeof options.url === 'string' && /^(https?|bitchord-addon):\/\//i.test(options.url)) {
     sourcePath = await openLoopbackHttpProxy(options.url);
     if (mySeq !== opSeq) {
       closeStreamProxy();
