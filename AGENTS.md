@@ -3,9 +3,10 @@
 These rules apply across `D:\repos\BitChord-PC` in every session, especially when syncing `upstream/main` (`TeamBitChord/BitChord-PC`).
 
 ## Hard Constraints
-1. **Never push commits automatically**: Leave local edits or commits unpushed so the user can review and push manually.
+1. **Never commit or push automatically**: Leave edits in the working tree (uncommitted and unpushed) unless the user explicitly asks to commit, so the user can review and commit/push manually.
 2. **Keep GitHub Actions manual-only**: All files in `.github/workflows/*.yml` MUST stay triggered only by `workflow_dispatch:`. Never allow an upstream merge to re-enable `push`, `pull_request`, or `release` CI triggers.
-3. **Preserve Monochrome & matching customizations during upstream merges**:
+3. **Keep upstream version/update prompts disabled**: Keep `UPSTREAM_UPDATES_DISABLED = true` in `desktop/src/updates.ts` so `checkForUpdate()` never polls `TeamBitChord/BitChord-PC` releases or triggers upstream update popups/badges unless the user explicitly asks to configure custom fork updates.
+4. **Preserve Monochrome, Bit-Perfect & Connect customizations during upstream merges**:
    - **Shared Bridge (`shared/src/bridge/protocol.ts`)**: Keep `MonochromeSessionState`, `monochrome.*` methods/events, and `AddonFetchParams.responseEncoding`.
    - **Electron Main (`desktop/src/monochrome.ts`, `desktop/src/monochromePreload.ts`, `desktop/src/addons.ts`, `desktop/src/main.ts`, `desktop/scripts/build.mjs`)**:
      - Keep `monochromeScheme` (`tauri://localhost/challenge-wrapper`) — **NEVER** intercept `https://` in `challengeSession`, which breaks Cloudflare Turnstile.

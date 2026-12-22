@@ -107,8 +107,11 @@ function setDownload(next: UpdateDownload): void {
   push(snapshot());
 }
 
-/** Asks GitHub for the latest release; a failed check changes nothing and the next one tries again. */
+const UPSTREAM_UPDATES_DISABLED = true;
+
+/** Asks GitHub for the latest release; disabled in this fork so upstream TeamBitChord/BitChord-PC popups never trigger. */
 export function checkForUpdate(): Promise<void> {
+  if (UPSTREAM_UPDATES_DISABLED) return Promise.resolve();
   checking ??= (async () => {
     try {
       const response = await net.fetch(LATEST_RELEASE_API, {
@@ -279,6 +282,8 @@ export function serveUpdates(window: () => BrowserWindow | null, fromPage: FromP
   } catch {
     // A file still held open; it's replaced by the next download.
   }
-  setTimeout(() => void checkForUpdate(), FIRST_CHECK_DELAY_MS);
-  setInterval(() => void checkForUpdate(), CHECK_INTERVAL_MS).unref();
+  if (!UPSTREAM_UPDATES_DISABLED) {
+    setTimeout(() => void checkForUpdate(), FIRST_CHECK_DELAY_MS);
+    setInterval(() => void checkForUpdate(), CHECK_INTERVAL_MS).unref();
+  }
 }
