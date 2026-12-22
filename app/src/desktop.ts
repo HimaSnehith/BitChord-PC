@@ -316,7 +316,7 @@ export const exclusiveDevicesKey = ['desktop', 'exclusiveDevices'] as const;
  * switched on and no way to switch it off. The saved choice is kept in the
  * desktop settings file; set this back to false to bring it all back.
  */
-export const BIT_PERFECT_HIDDEN = true;
+export const BIT_PERFECT_HIDDEN = false;
 
 function withHiddenFeatures(settings: DesktopSettings | null): DesktopSettings | null {
   return settings && BIT_PERFECT_HIDDEN ? { ...settings, bitPerfectAudio: false } : settings;

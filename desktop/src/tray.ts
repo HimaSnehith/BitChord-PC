@@ -79,7 +79,7 @@ const DEFAULT_PLAYBACK: TrayPlaybackState = {
 
 const DEFAULTS: DesktopSettings = {
   closeToTray: true,
-  bitPerfectAudio: false,
+  bitPerfectAudio: true,
   bitPerfectDeviceId: null,
   bitPerfectAutoExternalOnly: true,
 };

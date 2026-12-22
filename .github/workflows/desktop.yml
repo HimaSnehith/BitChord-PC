@@ -13,6 +13,15 @@ name: Desktop
 #   are never replaced, so their download counts stay.
 on:
   workflow_dispatch:
+    inputs:
+      platform:
+        description: 'Target OS to build'
+        type: choice
+        required: true
+        default: 'windows'
+        options:
+          - windows
+          - all
 
 concurrency:
   group: desktop-${{ github.workflow }}-${{ github.ref }}
@@ -24,6 +33,7 @@ permissions:
 jobs:
   build:
     name: Desktop · ${{ matrix.name }}
+    if: ${{ inputs.platform == 'all' || matrix.name == 'Windows' }}
     strategy:
       fail-fast: false
       matrix:
@@ -188,6 +198,13 @@ jobs:
           name: BitChord-${{ matrix.name }}
           path: |
             desktop/release/*.exe
+
+      - name: Upload native WASAPI module
+        if: matrix.name == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: wasapi-exclusive-win-x64
+          path: desktop/out/wasapi_exclusive.node
             desktop/release/*.dmg
             desktop/release/*.AppImage
             desktop/release/*.deb

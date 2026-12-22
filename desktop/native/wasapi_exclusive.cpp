@@ -195,7 +195,9 @@ static bool ClassifyExternal(const std::string& name, const std::string& enumera
       ContainsCaseInsensitive(name, "moondrop")) {
     return true;
   }
-  if (formFactor == Headphones && !ContainsCaseInsensitive(enumerator, "HDAUDIO")) return true;
+  // Wired headphones (including 3.5mm HDAUDIO jacks) are eligible for Bit-Perfect;
+  // built-in laptop speakers remain isExternal = false.
+  if (formFactor == Headphones) return true;
   return false;
 }
 
