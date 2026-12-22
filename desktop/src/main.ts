@@ -1,7 +1,7 @@
 // First: the `browser` global the extension's lib code expects.
 import { chromeUserAgent, EXTENSION_ORIGIN, extensionStorage, setTabsHost } from './browserShim';
 
-import { app, BrowserWindow, ipcMain, net, protocol, session } from 'electron';
+import { app, BrowserWindow, globalShortcut, ipcMain, net, protocol, session } from 'electron';
 import { existsSync, statSync } from 'node:fs';
 import { join, normalize, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -490,7 +490,33 @@ app.whenReady().then(async () => {
 
   // Native Bit-Perfect audio engine: WASAPI Exclusive, Windows only.
   if (process.platform === 'win32') {
+    let mediaShortcutsActive = false;
+    const syncExclusiveMediaShortcuts = (active: boolean) => {
+      if (active === mediaShortcutsActive) return;
+      mediaShortcutsActive = active;
+      const send = (action: 'togglePlay' | 'next' | 'previous') => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('bitchord-playback:thumbar-action', action);
+        }
+      };
+      if (active) {
+        try {
+          globalShortcut.register('MediaPlayPause', () => send('togglePlay'));
+          globalShortcut.register('MediaNextTrack', () => send('next'));
+          globalShortcut.register('MediaPreviousTrack', () => send('previous'));
+          globalShortcut.register('MediaStop', () => send('togglePlay'));
+        } catch {
+          // Another app or OS policy may own a media key; ignore registration failure.
+        }
+      } else {
+        for (const key of ['MediaPlayPause', 'MediaNextTrack', 'MediaPreviousTrack', 'MediaStop']) {
+          globalShortcut.unregister(key);
+        }
+      }
+    };
+    app.once('will-quit', () => syncExclusiveMediaShortcuts(false));
     onExclusiveState((state) => {
+      syncExclusiveMediaShortcuts(state.active);
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('bitchord-exclusive:state', state);
       }

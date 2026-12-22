@@ -398,7 +398,7 @@ export function MeshBackdrop({
     let last = performance.now();
     const tick = (now: number) => {
       frame = 0;
-      if (document.hidden) return;
+      if (document.hidden || !document.hasFocus()) return;
       const running = animateRef.current;
       if (running) gpu.seconds += Math.min(now - last, 100) / 1000;
       last = now;
@@ -415,7 +415,7 @@ export function MeshBackdrop({
         timer = window.setTimeout(
           () => {
             timer = 0;
-            if (!document.hidden) frame = requestAnimationFrame(tick);
+            if (!document.hidden && document.hasFocus()) frame = requestAnimationFrame(tick);
           },
           Math.max(0, now + FRAME_MS - 4 - performance.now()),
         );
@@ -423,16 +423,24 @@ export function MeshBackdrop({
     };
 
     s.wake = () => {
-      if (!frame && !timer && !document.hidden) {
+      if (!frame && !timer && !document.hidden && document.hasFocus()) {
         last = performance.now();
         frame = requestAnimationFrame(tick);
       }
     };
 
     const onVisibility = () => {
-      if (!document.hidden && (animateRef.current || s.fadeStart !== -Infinity)) s.wake();
+      if (!document.hidden && document.hasFocus() && (animateRef.current || s.fadeStart !== -Infinity)) s.wake();
+    };
+    const onBlur = () => {
+      cancelAnimationFrame(frame);
+      frame = 0;
+      clearTimeout(timer);
+      timer = 0;
     };
     document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', onVisibility);
+    window.addEventListener('blur', onBlur);
 
     const resized = new ResizeObserver((entries) => {
       const box = entries[0]?.contentRect;
@@ -463,6 +471,8 @@ export function MeshBackdrop({
       cancelAnimationFrame(frame);
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', onVisibility);
+      window.removeEventListener('blur', onBlur);
       resized.disconnect();
       gpu.canvas.removeEventListener('webglcontextlost', lost);
       if (gpu.canvas.parentElement === host) gpu.canvas.remove();

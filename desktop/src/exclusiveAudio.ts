@@ -383,7 +383,7 @@ function startPolling(mod: NativeWasapiModule): void {
     } catch {
       stopPolling();
     }
-  }, 50);
+  }, 200);
 }
 
 export function onExclusiveState(listener: (state: ExclusiveState) => void): void {
