@@ -114,6 +114,25 @@ describe('planTransition', () => {
     expect(p.durationSec).toBeLessThanOrEqual(10);
   });
 
+  it('does not let a mid-song outro pull the mix into the middle', () => {
+    // the analyzer read an energy dip at 1:40 of a 4:00 song as its outro
+    const p = plan(analysis('a', { outroStartSec: 100 }), analysis('b'));
+    expect(p.mixOutTrackTime).toBeGreaterThanOrEqual(0.75 * 240);
+    expect(p.mixOutTrackTime + p.durationSec).toBeLessThanOrEqual(240);
+  });
+
+  it('starts every mix in the last quarter of the song', () => {
+    for (const durationSec of [40, 90, 180, 240, 420]) {
+      for (const share of [0, 0.3, 0.5, 0.7, 0.9]) {
+        for (const tailBeats of [undefined, beats(0.3), beats(0.9)]) {
+          const out = analysis('a', { durationSec, outroStartSec: share * durationSec, tailBeats });
+          const p = plan(out, analysis('b'));
+          expect(p.mixOutTrackTime, `${p.style} on ${durationSec}s, outro ${share}`).toBeGreaterThanOrEqual(0.75 * durationSec - 1e-6);
+        }
+      }
+    }
+  });
+
   it('places a pair it cannot stretch on the phrase, at the incoming tempo', () => {
     const p = plan(analysis('a'), analysis('b', { bpm: 90 }));
     expect(p.decision.strategy).toBe('phrase');

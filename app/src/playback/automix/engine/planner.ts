@@ -20,6 +20,12 @@ export const MIN_GRID_CONFIDENCE = 0.2;
 /** No blend runs longer than this, nor a quarter of the outgoing song. */
 const FADE_CAP_SEC = 20;
 const FADE_CAP_SHARE = 0.25;
+/**
+ * No blend starts before this share of the outgoing song: a mix belongs in its last quarter.
+ * The analyzer's outro can fall mid-song, at any drop in energy, and anchored there the
+ * blend ran in the middle of the track.
+ */
+export const LAST_PART_SHARE = 0.75;
 /** A blend ends this far before the outgoing song's audible end. */
 const END_GUARD_SEC = 0.3;
 /** Blend lengths, in bars, a grid blend is rounded down to. */
@@ -145,7 +151,9 @@ export function planTransition(input: PlanInput): MixPlan {
   const outDur = out.durationSec;
   const audibleEnd = Math.min(outDur, out.audibleEndSec && out.audibleEndSec > 1 ? out.audibleEndSec : outDur);
   const inStart = Math.max(0, inn.audibleStartSec ?? 0);
-  const earliest = Math.max(0, input.earliestOutSec);
+  // The last quarter, but never past the sound itself on a song with a long silent tail.
+  const lastPart = Math.min(LAST_PART_SHARE * outDur, Math.max(0, audibleEnd - END_GUARD_SEC));
+  const earliest = Math.max(0, input.earliestOutSec, lastPart);
   const fadeCap = Math.min(FADE_CAP_SEC, FADE_CAP_SHARE * outDur);
   const runwaySec = Math.max(0, (audibleEnd - END_GUARD_SEC - earliest) / outRate);
   const inDeckDur = input.inDeckDurationSec ?? 0;
@@ -162,7 +170,7 @@ export function planTransition(input: PlanInput): MixPlan {
   const barsAvailable = barOutSec ? Math.floor(Math.min(runwaySec, fadeCap) / barOutSec) : 0;
 
   // The natural stretches an 8-bar blend would cover, for the facts below.
-  const probeOut = outGrid ? naturalExit(out, outGrid, audibleEnd, 8 * outGrid.barSec) : Math.max(0, audibleEnd - 10);
+  const probeOut = outGrid ? naturalExit(out, outGrid, audibleEnd, 8 * outGrid.barSec, lastPart) : Math.max(0, audibleEnd - 10);
   const probeOutEnd = outGrid ? probeOut + 8 * outGrid.barSec : audibleEnd;
   const probeIn = inGrid ? naturalEntry(inn, inGrid, 8 * inGrid.barSec) : inStart;
   const probeInEnd = probeIn + (inGrid ? 8 * inGrid.barSec : 10);
@@ -222,7 +230,7 @@ export function planTransition(input: PlanInput): MixPlan {
     let blendIn = bars * outGrid.barSec;
 
     // exits: the natural one first, then whole phrases around it that still fit
-    const anchor = naturalExit(out, outGrid, audibleEnd, blendIn);
+    const anchor = naturalExit(out, outGrid, audibleEnd, blendIn, lastPart);
     const latest = audibleEnd - END_GUARD_SEC - blendIn;
     let exits = [0, -1, 1, -2, 2]
       .filter((k) => Math.abs(k) <= SEARCH_PHRASES)
@@ -314,9 +322,13 @@ export function planTransition(input: PlanInput): MixPlan {
   };
 }
 
-/** The outgoing song's natural exit: the phrase that ends a blend of [blendIn] track seconds at its outro, and inside its sound. */
-function naturalExit(out: TrackAnalysis, g: Grid, audibleEnd: number, blendIn: number): number {
-  const outro = Math.min(out.outroStartSec ?? audibleEnd, audibleEnd);
+/**
+ * The outgoing song's natural exit: the phrase that ends a blend of [blendIn] track seconds at its outro, and inside
+ * its sound. An outro found before [lastPart] is a mid-song dip, not the end: the blend then rides into the sound's end.
+ */
+function naturalExit(out: TrackAnalysis, g: Grid, audibleEnd: number, blendIn: number, lastPart: number): number {
+  const outroSec = out.outroStartSec != null && out.outroStartSec >= lastPart ? out.outroStartSec : audibleEnd;
+  const outro = Math.min(outroSec, audibleEnd);
   return Math.max(0, Math.min(phraseAtOrBefore(g, outro - blendIn), phraseAtOrBefore(g, audibleEnd - blendIn - g.barSec)));
 }
 
