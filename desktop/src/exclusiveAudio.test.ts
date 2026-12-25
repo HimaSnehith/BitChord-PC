@@ -120,7 +120,7 @@ describe('exclusiveAudio device selection', () => {
     expect(resolveExclusiveTargetDevice([internalSpeakers, btHeadphones, usbDac], null, true).device?.id).toBe('usb-dac');
   });
 
-  it('offers WASAPI Exclusive on Windows only', () => {
+  it('offers WASAPI Exclusive on Windows and PipeWire Direct on Linux', () => {
     expect(detectExclusiveCapabilities('win32', true)).toEqual({
       platform: 'win32',
       osName: 'Windows',
@@ -130,12 +130,14 @@ describe('exclusiveAudio device selection', () => {
       supported: true,
     });
 
-    // Windows-only: macOS and Linux never report a backend, even with a stray addon on disk.
-    for (const platform of ['darwin', 'linux'] as const) {
-      const caps = detectExclusiveCapabilities(platform, true);
-      expect(caps.backend).toBe('none');
-      expect(caps.supported).toBe(false);
-    }
+    const linuxCaps = detectExclusiveCapabilities('linux', true);
+    expect(linuxCaps.backend).toBe('pipewire');
+    expect(linuxCaps.backendLabel).toBe('PipeWire Direct');
+    expect(linuxCaps.osName).toBe('Linux');
+
+    const macCaps = detectExclusiveCapabilities('darwin', true);
+    expect(macCaps.backend).toBe('none');
+    expect(macCaps.supported).toBe(false);
 
     expect(detectExclusiveCapabilities('freebsd', false).supported).toBe(false);
   });

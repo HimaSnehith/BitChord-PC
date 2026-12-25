@@ -20,8 +20,8 @@ export interface DesktopSettings {
   bitPerfectAutoExternalOnly?: boolean;
 }
 
-/** Bit-Perfect is Windows-only (WASAPI Exclusive). */
-export type ExclusiveBackend = 'wasapi' | 'none';
+/** Compile-time baked exclusive backend: WASAPI Exclusive on Windows, PipeWire Direct on Linux. */
+export type ExclusiveBackend = 'wasapi' | 'pipewire' | 'none';
 
 export interface ExclusiveCapabilities {
   platform: string;
@@ -487,6 +487,15 @@ export function fallbackExclusiveCapabilities(platform = desktop?.platform ?? nu
         backend: 'wasapi',
         backendLabel: 'WASAPI Exclusive',
         decoderLabel: 'Windows Media Foundation (Native)',
+        supported: false,
+      };
+    case 'linux':
+      return {
+        platform: 'linux',
+        osName: 'Linux',
+        backend: 'pipewire',
+        backendLabel: 'PipeWire Direct',
+        decoderLabel: 'ffmpeg + PipeWire Native',
         supported: false,
       };
     default:

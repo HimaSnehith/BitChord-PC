@@ -5,9 +5,30 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { notifyMonochromeUnauthorized, prepareMonochromeRequest } from './monochrome';
+import {
+  checkLinuxAudioTools,
+  getLinuxPlaybackState,
+  listLinuxDevices,
+  pauseLinuxPlayback,
+  resumeLinuxPlayback,
+  seekLinuxPlayback,
+  startLinuxPlayback,
+  stopLinuxPlayback,
+} from './linuxExclusiveAudio';
 
-/** Bit-Perfect is Windows-only (WASAPI Exclusive); macOS and Linux keep the shared Chromium output. */
-export type ExclusiveBackend = 'wasapi' | 'none';
+/** Compile-time baked exclusive audio backend (set by desktop/scripts/build.mjs). */
+declare const __EXCLUSIVE_BACKEND__: ExclusiveBackend;
+
+export type ExclusiveBackend = 'wasapi' | 'pipewire' | 'none';
+
+export const BAKED_EXCLUSIVE_BACKEND: ExclusiveBackend =
+  typeof __EXCLUSIVE_BACKEND__ !== 'undefined'
+    ? __EXCLUSIVE_BACKEND__
+    : process.platform === 'win32'
+      ? 'wasapi'
+      : process.platform === 'linux'
+        ? 'pipewire'
+        : 'none';
 
 export interface ExclusiveCapabilities {
   platform: NodeJS.Platform;
@@ -157,7 +178,9 @@ function loadNativeAddon(): NativeWasapiModule | null {
 
 export function detectExclusiveCapabilities(
   platform: NodeJS.Platform = process.platform,
-  nativeAvailable = platform === process.platform ? loadNativeAddon() !== null : false,
+  nativeAvailable = platform === process.platform
+    ? (platform === 'win32' ? loadNativeAddon() !== null : platform === 'linux' ? checkLinuxAudioTools().ok : false)
+    : false,
 ): ExclusiveCapabilities {
   switch (platform) {
     case 'win32':
@@ -170,6 +193,18 @@ export function detectExclusiveCapabilities(
         supported: nativeAvailable,
         ...(nativeAvailable ? {} : { reason: 'Native WASAPI Exclusive module (wasapi_exclusive.node) is not built' }),
       };
+    case 'linux': {
+      const tools = platform === process.platform ? checkLinuxAudioTools() : { ok: nativeAvailable, missing: [] };
+      return {
+        platform,
+        osName: 'Linux',
+        backend: 'pipewire',
+        backendLabel: 'PipeWire Direct',
+        decoderLabel: 'ffmpeg + PipeWire Native',
+        supported: tools.ok,
+        ...(tools.ok ? {} : { reason: `Missing Linux audio tools: ${tools.missing.join(', ')}` }),
+      };
+    }
     default:
       return {
         platform,
@@ -178,15 +213,22 @@ export function detectExclusiveCapabilities(
         backendLabel: 'Unsupported OS',
         decoderLabel: 'Unavailable',
         supported: false,
-        reason: 'Bit-Perfect output is only available on Windows (WASAPI Exclusive)',
+        reason: 'Bit-Perfect output is only available on Windows (WASAPI Exclusive) and Linux (PipeWire Direct)',
       };
   }
 }
 
-/** Auto-detects the OS native bit-perfect backend once and caches it in main-process memory. */
+/** Returns the compile-time baked audio backend capabilities, cached in main-process memory. */
 export function getExclusiveCapabilities(): ExclusiveCapabilities {
   if (!capabilitiesCache) {
-    capabilitiesCache = detectExclusiveCapabilities(process.platform, loadNativeAddon() !== null);
+    if (BAKED_EXCLUSIVE_BACKEND === 'wasapi') {
+      capabilitiesCache = detectExclusiveCapabilities('win32', loadNativeAddon() !== null);
+    } else if (BAKED_EXCLUSIVE_BACKEND === 'pipewire') {
+      const tools = checkLinuxAudioTools();
+      capabilitiesCache = detectExclusiveCapabilities('linux', tools.ok);
+    } else {
+      capabilitiesCache = detectExclusiveCapabilities(process.platform, false);
+    }
   }
   return capabilitiesCache;
 }
@@ -196,6 +238,10 @@ export function isExclusiveSupported(): boolean {
 }
 
 export function listExclusiveDevices(): ExclusiveOutputDevice[] {
+  if (BAKED_EXCLUSIVE_BACKEND === 'pipewire') {
+    return listLinuxDevices();
+  }
+  if (BAKED_EXCLUSIVE_BACKEND !== 'wasapi') return [];
   const mod = loadNativeAddon();
   if (!mod) return [];
   try {
@@ -367,15 +413,15 @@ async function openLoopbackHttpProxy(remoteUrl: string): Promise<string> {
   return `http://127.0.0.1:${addr.port}/audio`;
 }
 
-function startPolling(mod: NativeWasapiModule): void {
+function startPolling(getState: () => ExclusiveState, stopBackend: () => void): void {
   stopPolling();
   pollTimer = setInterval(() => {
     try {
-      const state = mod.getState();
+      const state = getState();
       stateListener?.(state);
       if (!state.active || state.ended || state.deviceLost) {
         if (state.ended || state.deviceLost) {
-          mod.stop();
+          stopBackend();
           closeStreamProxy();
         }
         stopPolling();
@@ -392,9 +438,8 @@ export function onExclusiveState(listener: (state: ExclusiveState) => void): voi
 
 export async function startExclusivePlayback(options: ExclusiveStartOptions): Promise<ExclusiveStartResult> {
   const mySeq = ++opSeq;
-  const mod = loadNativeAddon();
   const caps = getExclusiveCapabilities();
-  if (!mod || !caps.supported) {
+  if (!caps.supported) {
     return {
       ok: false,
       error: caps.reason ?? `Bit-Perfect output is unavailable on ${caps.osName}`,
@@ -405,7 +450,11 @@ export async function startExclusivePlayback(options: ExclusiveStartOptions): Pr
   const devices = listExclusiveDevices();
   const target = resolveExclusiveTargetDevice(devices, options.deviceId, options.autoExternalOnly !== false);
   if (!target.device) {
-    await mod.stopAsync().catch(() => mod.stop());
+    if (BAKED_EXCLUSIVE_BACKEND === 'pipewire') stopLinuxPlayback();
+    else {
+      const mod = loadNativeAddon();
+      if (mod) await mod.stopAsync().catch(() => mod.stop());
+    }
     closeStreamProxy();
     stopPolling();
     const empty = { ...EMPTY_EXCLUSIVE_STATE };
@@ -425,7 +474,15 @@ export async function startExclusivePlayback(options: ExclusiveStartOptions): Pr
     bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
   }
 
-  await mod.stopAsync().catch(() => mod.stop());
+  if (BAKED_EXCLUSIVE_BACKEND === 'pipewire') {
+    stopLinuxPlayback();
+  } else {
+    const mod = loadNativeAddon();
+    if (!mod) {
+      return { ok: false, error: caps.reason ?? 'Native audio backend unavailable', state: { ...EMPTY_EXCLUSIVE_STATE } };
+    }
+    await mod.stopAsync().catch(() => mod.stop());
+  }
   closeStreamProxy();
   if (mySeq !== opSeq) {
     return { ok: false, error: 'Cancelled by newer playback request', state: { ...EMPTY_EXCLUSIVE_STATE } };
@@ -440,6 +497,28 @@ export async function startExclusivePlayback(options: ExclusiveStartOptions): Pr
     }
   }
 
+  if (BAKED_EXCLUSIVE_BACKEND === 'pipewire') {
+    const res = await startLinuxPlayback({
+      path: sourcePath,
+      bytes,
+      device: target.device,
+      startSec: typeof options.startSec === 'number' && Number.isFinite(options.startSec) ? options.startSec : 0,
+      paused: Boolean(options.paused),
+    });
+    if (mySeq !== opSeq) {
+      stopLinuxPlayback();
+      closeStreamProxy();
+      stopPolling();
+      return { ok: false, error: 'Cancelled by newer playback request', state: { ...EMPTY_EXCLUSIVE_STATE } };
+    }
+    if (!res.ok) closeStreamProxy();
+    stateListener?.(res.state);
+    if (res.ok) startPolling(getLinuxPlaybackState, stopLinuxPlayback);
+    else stopPolling();
+    return res;
+  }
+
+  const mod = loadNativeAddon()!;
   const res = await mod.startAsync({
     path: sourcePath,
     bytes,
@@ -457,12 +536,17 @@ export async function startExclusivePlayback(options: ExclusiveStartOptions): Pr
 
   if (!res.ok) closeStreamProxy();
   stateListener?.(res.state);
-  if (res.ok) startPolling(mod);
+  if (res.ok) startPolling(() => mod.getState(), () => mod.stop());
   else stopPolling();
   return res;
 }
 
 export function pauseExclusivePlayback(): void {
+  if (BAKED_EXCLUSIVE_BACKEND === 'pipewire') {
+    pauseLinuxPlayback();
+    stateListener?.(getLinuxPlaybackState());
+    return;
+  }
   const mod = loadNativeAddon();
   if (!mod) return;
   mod.pause();
@@ -470,6 +554,11 @@ export function pauseExclusivePlayback(): void {
 }
 
 export function resumeExclusivePlayback(): void {
+  if (BAKED_EXCLUSIVE_BACKEND === 'pipewire') {
+    resumeLinuxPlayback();
+    stateListener?.(getLinuxPlaybackState());
+    return;
+  }
   const mod = loadNativeAddon();
   if (!mod) return;
   mod.resume();
@@ -477,17 +566,27 @@ export function resumeExclusivePlayback(): void {
 }
 
 export function seekExclusivePlayback(sec: number): void {
+  const safe = Number.isFinite(sec) ? Math.max(0, sec) : 0;
+  if (BAKED_EXCLUSIVE_BACKEND === 'pipewire') {
+    seekLinuxPlayback(safe);
+    stateListener?.(getLinuxPlaybackState());
+    return;
+  }
   const mod = loadNativeAddon();
   if (!mod) return;
-  mod.seek(Number.isFinite(sec) ? Math.max(0, sec) : 0);
+  mod.seek(safe);
   stateListener?.(mod.getState());
 }
 
 export async function stopExclusivePlayback(): Promise<void> {
   opSeq++;
   stopPolling();
-  const mod = loadNativeAddon();
-  if (mod) await mod.stopAsync().catch(() => mod.stop());
+  if (BAKED_EXCLUSIVE_BACKEND === 'pipewire') {
+    stopLinuxPlayback();
+  } else {
+    const mod = loadNativeAddon();
+    if (mod) await mod.stopAsync().catch(() => mod.stop());
+  }
   closeStreamProxy();
   stateListener?.({ ...EMPTY_EXCLUSIVE_STATE });
 }
@@ -495,12 +594,19 @@ export async function stopExclusivePlayback(): Promise<void> {
 export function disposeExclusiveSync(): void {
   opSeq++;
   stopPolling();
-  const mod = loadNativeAddon();
-  if (mod) mod.stop();
+  if (BAKED_EXCLUSIVE_BACKEND === 'pipewire') {
+    stopLinuxPlayback();
+  } else {
+    const mod = loadNativeAddon();
+    if (mod) mod.stop();
+  }
   closeStreamProxy();
 }
 
 export function getExclusivePlaybackState(): ExclusiveState {
+  if (BAKED_EXCLUSIVE_BACKEND === 'pipewire') {
+    return getLinuxPlaybackState();
+  }
   const mod = loadNativeAddon();
   if (!mod) return { ...EMPTY_EXCLUSIVE_STATE };
   return mod.getState();

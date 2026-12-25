@@ -1,6 +1,6 @@
 import { isLossless } from '@/addons/format';
 import type { ResolvedAddonStream } from '@/addons/resolve';
-import { desktop, loadDesktopSettings, type ExclusiveAudioState, type ExclusiveStartResult } from '@/desktop';
+import { desktop, getCachedExclusiveCapabilities, loadDesktopSettings, type ExclusiveAudioState, type ExclusiveStartResult } from '@/desktop';
 import { fetchManifestAudio } from '@/playback/manifestFile';
 
 let lastFallbackReason: string | null = null;
@@ -113,5 +113,5 @@ export async function startExclusiveForAddon(
 export function formatExclusiveSummary(state: ExclusiveAudioState): string {
   const khz = state.outputSampleRateHz / 1000;
   const rateLabel = Number.isInteger(khz) ? `${khz} kHz` : `${khz.toFixed(1)} kHz`;
-  return `${state.outputBitDepth}-bit / ${rateLabel} WASAPI Exclusive`;
+  return `${state.outputBitDepth}-bit / ${rateLabel} ${getCachedExclusiveCapabilities().backendLabel}`;
 }

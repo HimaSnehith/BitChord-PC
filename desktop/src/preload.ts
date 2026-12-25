@@ -1,3 +1,4 @@
+declare const __EXCLUSIVE_BACKEND__: 'wasapi' | 'pipewire' | 'none';
 import { contextBridge, ipcRenderer } from 'electron';
 import {
   BRIDGE_CHANNEL,
@@ -211,7 +212,7 @@ contextBridge.exposeInMainWorld('bitchordDesktop', {
   },
   openExternal: (url: string) => ipcRenderer.send('bitchord-desktop:open-external', url),
   // Bit-Perfect (WASAPI Exclusive) is Windows-only: elsewhere the page sees no bridge and keeps shared output.
-  exclusiveAudio: process.platform !== 'win32' ? undefined : {
+  exclusiveAudio: (typeof __EXCLUSIVE_BACKEND__ !== 'undefined' ? __EXCLUSIVE_BACKEND__ === 'none' : process.platform !== 'win32' && process.platform !== 'linux') ? undefined : {
     supported: () => ipcRenderer.invoke('bitchord-exclusive:supported'),
     capabilities: () => ipcRenderer.invoke('bitchord-exclusive:capabilities'),
     listDevices: () => ipcRenderer.invoke('bitchord-exclusive:devices'),

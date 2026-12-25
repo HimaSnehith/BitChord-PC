@@ -24,6 +24,7 @@ import { playbackFlush, playbackGet, playbackSaveNow, playbackSet } from './play
 import { forgetSession, signOutOf } from './signOut';
 import { browserWindows, closeBrowserWindow, openBrowserWindow, openExternally, opensInApp } from './windows';
 import {
+  BAKED_EXCLUSIVE_BACKEND,
   disposeExclusiveSync,
   getExclusiveCapabilities,
   getExclusivePlaybackState,
@@ -548,11 +549,11 @@ app.whenReady().then(async () => {
     if (fromPage(event) && typeof url === 'string') openExternally(url);
   });
 
-  // Native Bit-Perfect audio engine: WASAPI Exclusive, Windows only.
-  if (process.platform === 'win32') {
+  // Compile-time baked Bit-Perfect audio engine: WASAPI Exclusive on Windows, PipeWire Direct on Linux.
+  if (BAKED_EXCLUSIVE_BACKEND !== 'none') {
     let mediaShortcutsActive = false;
     const syncExclusiveMediaShortcuts = (active: boolean) => {
-      if (active === mediaShortcutsActive) return;
+      if (BAKED_EXCLUSIVE_BACKEND !== 'wasapi' || active === mediaShortcutsActive) return;
       mediaShortcutsActive = active;
       const send = (action: 'togglePlay' | 'next' | 'previous') => {
         if (mainWindow && !mainWindow.isDestroyed()) {

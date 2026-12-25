@@ -44,6 +44,13 @@ if (process.argv.includes('--with-app')) {
   console.log('renderer/ ← app/dist');
 }
 
+// Compile-time baked exclusive audio backend: avoids runtime OS guessing/probing.
+const targetPlatform = (process.env.BITCHORD_TARGET_PLATFORM || process.platform).trim();
+const exclusiveBackend =
+  targetPlatform === 'win32' ? 'wasapi'
+    : targetPlatform === 'linux' ? 'pipewire'
+      : 'none';
+
 const common = {
   bundle: true,
   sourcemap: true,
@@ -57,6 +64,7 @@ const common = {
     __ADDON_AUTH_URL__: JSON.stringify(addonAuthUrl),
     __LASTFM_API_KEY__: JSON.stringify(lastfmApiKey),
     __LASTFM_SECRET__: JSON.stringify(lastfmSecret),
+    __EXCLUSIVE_BACKEND__: JSON.stringify(exclusiveBackend),
   },
 };
 

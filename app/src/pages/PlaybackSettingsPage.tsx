@@ -53,9 +53,9 @@ export default function PlaybackSettingsPage() {
   const exclusiveOn = settings.data?.bitPerfectAudio ?? false;
   const deviceId = settings.data?.bitPerfectDeviceId ?? null;
   const exclusiveState = usePlayer((s) => s.exclusiveState);
-  // Windows-only (WASAPI Exclusive): macOS and Linux never see this section.
-  // Hidden for now (BIT_PERFECT_HIDDEN in desktop.ts).
-  const supportsPlatformAudio = !BIT_PERFECT_HIDDEN && config.desktop && caps?.backend === 'wasapi';
+  // Compile-time baked backend: WASAPI Exclusive (Windows) or PipeWire Direct (Linux).
+  // Hidden when BIT_PERFECT_HIDDEN is true in desktop.ts.
+  const supportsPlatformAudio = !BIT_PERFECT_HIDDEN && config.desktop && (caps?.backend === 'wasapi' || caps?.backend === 'pipewire');
 
   const devices = useExclusiveDevices(Boolean(supportsPlatformAudio && exclusiveSupported.data));
 
@@ -292,9 +292,9 @@ export default function PlaybackSettingsPage() {
               )}
             </section>
             <p className={settingsUi.footer}>
-              Experimental Windows feature. While WASAPI Exclusive is active, BitChord locks the chosen DAC at the track’s sample rate and
-              bypasses app digital volume, Crossfade, and Automix DSP. Other Windows apps cannot play to that exclusive endpoint until
-              playback pauses or switches back.
+              {caps?.backend === 'pipewire'
+                ? 'While PipeWire Direct is active, BitChord decodes with ffmpeg straight to PipeWire at the track’s native sample rate and bit depth, bypassing app digital volume, Crossfade, and Automix DSP. Add allowed-rates in PipeWire config for automatic DAC clock switching.'
+                : 'Experimental Windows feature. While WASAPI Exclusive is active, BitChord locks the chosen DAC at the track’s sample rate and bypasses app digital volume, Crossfade, and Automix DSP. Other Windows apps cannot play to that exclusive endpoint until playback pauses or switches back.'}
             </p>
           </div>
         )}
