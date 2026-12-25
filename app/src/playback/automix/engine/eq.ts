@@ -16,7 +16,8 @@ export class ThreeBandEQ {
     this.input.connect(this.mid).connect(this.output);
   }
 
-  private param(band: Band): AudioParam {
+  /** BitChord: public, so the style interpreter can write a band's curve. */
+  param(band: Band): AudioParam {
     return band === 'low' ? this.input.gain : band === 'mid' ? this.mid.gain : this.output.gain;
   }
 

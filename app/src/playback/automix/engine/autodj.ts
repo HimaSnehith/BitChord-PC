@@ -4,32 +4,18 @@
 // BitChord: AutoMix picks every next track from a local library. Here the
 // queue decides what comes next, as on the phone, and only the playing and
 // the next song are analysed, so AutoMix's selector isn't used. Tracks
-// are analyzed from YouTube on the way (analysis/analyzer.ts); a track whose
-// analysis isn't ready in time mixes through AutoMix's own fallback, a plain
-// 12-second equal-power crossfade. The handoff to the incoming track happens
-// at the blend's midpoint, where the phone's CrossfadeController hands over.
+// are analyzed from YouTube on the way (analysis/analyzer.ts); the planner
+// (planner.ts) chooses and times each mix from both analyses, and a pair
+// that isn't analysed in time crossfades into the outgoing song's end. The
+// handoff to the incoming track happens at the blend's midpoint, where the
+// phone's CrossfadeController hands over.
 import type { TrackAnalysis } from '../analysis/types';
-import { collectGarbage } from '@/lib/gc';
 import { analyzer } from '../analysis/analyzer';
 import type { Deck } from './deck';
 import type { Candidate } from './selector';
-import { scheduleTransition, plannedBars, MIN_GRID_CONFIDENCE, type TransitionPlan } from './transition-scheduler';
-import { asOutgoing, gridOf, phraseAtOrBefore } from './grid';
+import { planTransition, type MixPlan } from './planner';
+import { describePlan, scheduleTransition, type TransitionPlan } from './transition-scheduler';
 import { audioState, trace } from './trace';
-import type { LoopDeck } from './loopDeck';
-import {
-  IN_REGION_SEC,
-  mixBeatPhaseAt,
-  mixPositionAt,
-  OUT_REGION_SEC,
-  OUT_SEARCH_SEC,
-  planLoopMix,
-  regionOf,
-  scheduleLoopMix,
-  type LoopMixPlan,
-  type LoopMixTimes,
-  type SungSpans,
-} from './loopMix';
 
 export type AutoDJState = 'idle' | 'playing' | 'scheduled';
 
@@ -37,6 +23,8 @@ export interface QueuedTrack {
   videoId: string;
   title: string;
   artist: string;
+  /** The album it is from, when known: two songs in a row from one album join gapless unless asked otherwise. */
+  albumId?: string | null;
 }
 
 /** What the player gives the mix loop: its decks and its queue. */
@@ -55,19 +43,6 @@ export interface AutomixHost {
   handoff(): void;
   /** The blend is over: the old deck can let go of its track. */
   finished(): void;
-  /** BitChord: the two stretch decks the loop mix plays on (built on first use). */
-  loopDecks(): Promise<[LoopDeck, LoopDeck]>;
-  /**
-   * BitChord: where [videoId] is sung, from its synced lyrics; null when it
-   * has none. The loop mix never loops a sung word, and these are its truest
-   * answer (the vocal mask is the fallback).
-   */
-  sungSpans(videoId: string): Promise<SungSpans | null>;
-  /**
-   * BitChord: while a loop mix runs, the elements are paused and started by
-   * the mix, not the user; the player must not read that as a pause or an end.
-   */
-  hold(on: boolean): void;
 }
 
 export interface AutoDJSnapshot {
@@ -90,8 +65,6 @@ export interface AutoDJSnapshot {
   startsInSec: number | null;
   /** The outgoing track's beat at the rate it plays, for a pulse in time with the blend; null without a grid. */
   beatSec: number | null;
-  /** BitChord: the loop mix planned or running, for stats for nerds. */
-  loop: LoopMixPlan | null;
 }
 
 export interface MixWindow {
@@ -101,12 +74,12 @@ export interface MixWindow {
 }
 
 const PRELOAD_WINDOW_SEC = 60;
-/** BitChord: the loop mix is prepared (bars chosen, decks loaded) from this far before the end. */
-const LOOP_PREPARE_SEC = OUT_SEARCH_SEC + 40;
-/** BitChord: the outgoing loop starts at least this far ahead of the playhead when it's planned. */
-const LOOP_SETUP_SEC = 15;
 const SCHEDULE_WINDOW_SEC = 12;
 const EMERGENCY_REMAINING_SEC = 10;
+/** A seek leaving less than this of the song: no mix, a gapless join at its end. */
+const SEEK_TOO_LATE_SEC = 10;
+/** A mix that would start this soon (in track seconds) after where the user seeked to: a gapless join instead. */
+const SEEK_GUARD_SEC = 10.5;
 
 /**
  * The auto-mix loop: preload the queue's next track into the idle deck as
@@ -116,6 +89,8 @@ const EMERGENCY_REMAINING_SEC = 10;
  */
 export class AutoDJ {
   transitionBars = 16;
+  /** Mix two songs in a row from the same album too (off: they join gapless, as the album runs). */
+  mixSameAlbum = false;
 
   private state: AutoDJState = 'idle';
   private history: string[] = [];
@@ -133,12 +108,11 @@ export class AutoDJ {
   private window: MixWindow | null = null;
   /** Both songs of the coming mix are analysed (the seek bar shows nothing until they are). */
   private bothAnalyzed = false;
-  /** BitChord: the loop mix for the coming pair, once its bars are chosen and loaded on the decks. */
-  private loopPlan: LoopMixPlan | null = null;
-  private loopPreparing: string | null = null;
-  private loopTimes: LoopMixTimes | null = null;
-  private loopDecks: [LoopDeck, LoopDeck] | null = null;
   private beatSec: number | null = null;
+  /** The mix planned for the coming pair while it is still ahead (the overview's and the stats' preview). */
+  private preview: TransitionPlan | null = null;
+  /** Where the user last seeked to in the track in front, for the late-seek guard. */
+  private seekTarget: { key: string; sec: number } | null = null;
 
   constructor(
     private host: AutomixHost,
@@ -155,25 +129,11 @@ export class AutoDJ {
       candidates: this.candidates.slice(0, 8),
       transitionAt: this.plan?.t0 ?? null,
       transitionDuration: this.plan?.durationSec ?? null,
-      plan: this.plan,
+      plan: this.plan ?? this.preview,
       window: this.window,
       startsInSec: this.plan ? this.plan.t0 - this.host.ctx.currentTime : null,
       beatSec: this.beatSec,
-      loop: this.loopPlan,
     };
-  }
-
-  /**
-   * Where [videoId] is right now in its own seconds while a loop mix plays it
-   * from a deck (looping, at the ramped tempo); null when its element is
-   * what's playing it. The lyrics, the seek bar and a cancelled mix read this.
-   */
-  mixPlayhead(videoId: string): number | null {
-    const plan = this.loopPlan;
-    const times = this.loopTimes;
-    if (!plan || !times) return null;
-    const side = videoId === plan.out.key ? 'out' : videoId === plan.in.key ? 'in' : null;
-    return side ? mixPositionAt(plan, times, side, this.host.ctx.currentTime) : null;
   }
 
   /**
@@ -183,10 +143,6 @@ export class AutoDJ {
   mixBeat(): { phase: number | null } | null {
     if (this.state !== 'scheduled' || !this.plan) return null;
     const now = this.host.ctx.currentTime;
-    if (this.loopTimes) {
-      const phase = mixBeatPhaseAt(this.loopTimes, now);
-      return phase === null ? null : { phase };
-    }
     const { t0, durationSec } = this.plan;
     if (now < t0 || now > t0 + durationSec) return null;
     const beat = this.beatSec;
@@ -202,11 +158,6 @@ export class AutoDJ {
     const { t0, durationSec } = this.plan;
     if (now < t0 || durationSec <= 0) return null;
     return Math.min(1, Math.max(0, (now - t0) / durationSec));
-  }
-
-  /** True while a loop mix runs: both elements are held paused and the decks carry the sound. */
-  get loopMixing(): boolean {
-    return this.state === 'scheduled' && this.loopTimes !== null;
   }
 
   /** True between scheduling a blend and its handoff: the back deck carries the next track. */
@@ -237,30 +188,6 @@ export class AutoDJ {
    */
   cancel(): void {
     this.loadToken++;
-    if (this.loopTimes && this.blend && this.loopDecks) {
-      // Settle onto the song that's ahead in the mix, where its deck is now.
-      const [outDeck, inDeck] = this.loopDecks;
-      const onIncoming = this.blend.handedOff;
-      const keep = onIncoming ? this.blend.to : this.blend.from;
-      const drop = onIncoming ? this.blend.from : this.blend.to;
-      // where the song really is in the mix (the deck's own report lags and starts stale)
-      const at =
-        this.mixPlayhead((onIncoming ? this.loopPlan?.in.key : this.loopPlan?.out.key) ?? '') ??
-        (onIncoming ? this.loopTimes.elementTrackTime : this.loopPlan?.out.loop[0]) ??
-        keep.audio.currentTime;
-      outDeck.unload();
-      inDeck.unload();
-      drop.cancel();
-      keep.cancel();
-      keep.audio.currentTime = at;
-      keep.audio.muted = false;
-      void keep.audio.play().catch(() => {});
-      this.loopTimes = null;
-      this.blend = null;
-      this.host.hold(false);
-    }
-    this.loopPlan = null;
-    this.loopPreparing = null;
     if (this.blend) {
       this.blend.from.cancel();
       this.blend.to.cancel();
@@ -270,12 +197,19 @@ export class AutoDJ {
     this.window = null;
     this.blend = null;
     this.plan = null;
+    this.preview = null;
     this.nextKey = null;
     this.nextLoadedKey = null;
     this.candidates = [];
 
     if (this.state === 'scheduled') this.state = 'playing';
     this.push();
+  }
+
+  /** The user seeked the track in front to [sec]: a mix that would start right after it is dropped for a gapless join. */
+  noteSeek(sec: number): void {
+    const key = this.host.current()?.videoId ?? this.currentKey;
+    this.seekTarget = key ? { key, sec } : null;
   }
 
   /** The outgoing track ran out before the midpoint (a stalled stream): hand over now. */
@@ -297,7 +231,7 @@ export class AutoDJ {
       const now = this.host.ctx.currentTime;
 
       if (this.state === 'scheduled' && this.plan && this.blend) {
-        const handoffAt = this.loopTimes?.handoffAt ?? this.plan.t0 + this.plan.durationSec / 2;
+        const handoffAt = this.plan.t0 + this.plan.durationSec / 2;
         if (!this.blend.handedOff && now >= handoffAt) {
           this.blend.handedOff = true;
           trace(`HANDOFF now=${now.toFixed(2)} handoffAt=${handoffAt.toFixed(2)}`, `from ${audioState(this.blend.from.audio)}`, `to ${audioState(this.blend.to.audio)}`);
@@ -319,22 +253,23 @@ export class AutoDJ {
 
         this.candidates = [];
         this.window = null;
-        this.loopPlan = null;
+        this.preview = null;
       }
       front.anchor();
-      analyzer.request(playing.videoId, tags(playing), true);
+      // the playing song first, even over the next song's analysis already under way
+      analyzer.request(playing.videoId, tags(playing), true, true);
 
       const queued = this.host.next();
       if (!queued) {
         this.nextKey = null;
         this.window = null;
+        this.preview = null;
         this.push();
         return;
       }
       if (queued.videoId !== this.nextKey) {
         this.nextKey = queued.videoId;
         this.nextLoadedKey = null;
-        this.loopPlan = null;
         this.loadToken++;
       }
       analyzer.request(queued.videoId, tags(queued), true);
@@ -358,15 +293,10 @@ export class AutoDJ {
       const validCurrent = currentTruncated ? null : rawCurrent;
       const nextAnalysis = analyzer.get(queued.videoId);
       this.bothAnalyzed = validCurrent !== null && nextAnalysis !== null;
-      const cur = asOutgoing(
-        this.bothAnalyzed
-          ? validCurrent!
-          : stubAnalysis(playing, liveDur > 1 ? liveDur : (validCurrent?.durationSec ?? 0)),
-      );
-      if (this.bothAnalyzed && !this.loopPlan && this.trackRemaining() < LOOP_PREPARE_SEC) {
-        void this.prepareLoopMix(cur, nextAnalysis!);
-      }
-      const remaining = this.timeToMixOut(cur);
+      const cur = this.bothAnalyzed
+        ? validCurrent!
+        : stubAnalysis(playing, liveDur > 1 ? liveDur : (validCurrent?.durationSec ?? 0));
+      const remaining = this.timeToMixOut(cur, queued);
       if (!this.bothAnalyzed) this.window = null;
 
       if (this.nextKey && this.nextLoadedKey !== this.nextKey && remaining < PRELOAD_WINDOW_SEC) {
@@ -377,15 +307,11 @@ export class AutoDJ {
         }
       }
 
-      const remainingNow = this.timeToMixOut(cur);
+      const remainingNow = this.timeToMixOut(cur, queued);
       if (!this.bothAnalyzed) this.window = null;
       const ready = this.nextKey !== null && this.nextLoadedKey === this.nextKey;
-      if (ready && remainingNow < SCHEDULE_WINDOW_SEC && this.loopPlan) {
-        await this.scheduleLoop(cur);
-      } else if (ready && remainingNow < SCHEDULE_WINDOW_SEC) {
-        this.scheduleBlend(cur, false);
-      } else if (ready && this.trackRemaining() < EMERGENCY_REMAINING_SEC) {
-        this.scheduleBlend(cur, true);
+      if (ready && (remainingNow < SCHEDULE_WINDOW_SEC || this.trackRemaining() < EMERGENCY_REMAINING_SEC)) {
+        this.scheduleBlend(cur, queued);
       }
       this.push();
     } finally {
@@ -393,41 +319,58 @@ export class AutoDJ {
     }
   }
 
-  /** Output seconds until the natural blend start on the active deck. */
-  private timeToMixOut(cur: TrackAnalysis): number {
+  /**
+   * Why the coming join must be gapless whatever the analysis says, or null:
+   * two songs in a row from one album (unless mixSameAlbum), or a seek that
+   * left too little of the song, or landed just before the mix would start.
+   */
+  private seamReason(cur: TrackAnalysis, queued: QueuedTrack, mixOutSec: number | null): string | null {
+    const playing = this.host.current();
+    if (!this.mixSameAlbum && playing?.albumId && queued.albumId && playing.albumId === queued.albumId) {
+      return 'same album: gapless, as the album runs';
+    }
+    const seek = this.seekTarget;
+    if (seek && seek.key === cur.fileKey) {
+      if (cur.durationSec - seek.sec < SEEK_TOO_LATE_SEC) return 'seeked too near the end: gapless';
+      if (mixOutSec !== null && seek.sec < mixOutSec && mixOutSec < seek.sec + SEEK_GUARD_SEC - 1e-6) {
+        return 'seeked just before the mix: gapless';
+      }
+    }
+    return null;
+  }
+
+  /** Plans the coming mix as it stands now (the same plan the scheduler will make). */
+  private planNow(cur: TrackAnalysis, queued: QueuedTrack): MixPlan {
     const front = this.host.front();
     const now = this.host.ctx.currentTime;
     const pos = Math.max(0, front.expectedTrackTime ?? front.reportedTrackTime);
-    if (this.loopPlan && this.loopPlan.out.loop[0] > pos + 1) {
-      // the loop mix starts where the outgoing loop does; that's the stretch the seek bar shows
-      const [start, end] = this.loopPlan.out.loop;
-      this.window = { videoId: cur.fileKey, startSec: start, endSec: end };
-      this.beatSec = this.loopPlan.out.beatSec;
-      const t0 = front.timeline.ctxTimeAt(start, now);
-      const rate = front.timeline.rateAt(now) || 1;
-      return t0 === null ? Math.max(0, (start - pos) / rate) : Math.max(0, t0 - now);
-    }
-    if (this.loopPlan) this.loopPlan = null; // the playhead went past it
-    const grid = gridOf(cur);
-    if (!grid || cur.gridConfidence < MIN_GRID_CONFIDENCE) {
-      const target = Math.max(0, (cur.outroStartSec ?? cur.durationSec) - 12);
-      this.window = { videoId: cur.fileKey, startSec: target, endSec: target + 12 };
-      this.beatSec = null;
-      return Math.max(0, target - pos);
-    }
+    const next = this.bothAnalyzed && this.nextKey ? analyzer.get(this.nextKey) : null;
+    const input = {
+      out: cur,
+      in: next ?? stubAnalysis(queued, this.host.back().durationSec),
+      haveAnalysis: this.bothAnalyzed && next !== null,
+      earliestOutSec: pos,
+      outRate: front.timeline.rateAt(now) || 1,
+      maxBars: this.transitionBars,
+      inDeckDurationSec: this.host.back().durationSec,
+    };
+    const natural = planTransition(input);
+    const seamReason = this.seamReason(cur, queued, natural.mixOutTrackTime);
+    return seamReason ? planTransition({ ...input, seamReason }) : natural;
+  }
+
+  /** Output seconds until the planned blend starts on the active deck; sets the seek bar's window. */
+  private timeToMixOut(cur: TrackAnalysis, queued: QueuedTrack): number {
+    const front = this.host.front();
+    const now = this.host.ctx.currentTime;
+    const pos = Math.max(0, front.expectedTrackTime ?? front.reportedTrackTime);
     const outRate = front.timeline.rateAt(now) || 1;
-    const effBpm = grid.bpm * outRate;
-    const next = this.nextKey ? analyzer.get(this.nextKey) : null;
-    // the same length the scheduler will choose for this pair (a filter mix runs longer than a weak-grid blend)
-    const bars = plannedBars(this.transitionBars, cur, next ?? null, outRate);
-    const blendOutputSec = bars * 4 * (60 / effBpm);
-    const blendInputSec = blendOutputSec * outRate;
-    let mixOut = phraseAtOrBefore(grid, (cur.outroStartSec ?? cur.durationSec) - blendInputSec);
-    mixOut = Math.max(0, Math.min(mixOut, phraseAtOrBefore(grid, cur.durationSec - blendInputSec - grid.barSec)));
-    this.window = { videoId: cur.fileKey, startSec: mixOut, endSec: mixOut + blendInputSec };
-    this.beatSec = grid.beatSec / outRate;
-    const t0 = front.timeline.ctxTimeAt(mixOut, now);
-    return t0 === null ? Math.max(0, (mixOut - pos) / outRate) : Math.max(0, t0 - now);
+    const mix = this.planNow(cur, queued);
+    this.window = { videoId: cur.fileKey, startSec: mix.mixOutTrackTime, endSec: mix.mixOutTrackTime + mix.durationSec * outRate };
+    this.beatSec = mix.beatSec;
+    const t0 = front.timeline.ctxTimeAt(mix.mixOutTrackTime, now);
+    this.preview = this.bothAnalyzed ? describePlan(mix, t0 ?? now + (mix.mixOutTrackTime - pos) / outRate) : null;
+    return t0 === null ? Math.max(0, (mix.mixOutTrackTime - pos) / outRate) : Math.max(0, t0 - now);
   }
 
   private trackRemaining(): number {
@@ -445,24 +388,28 @@ export class AutoDJ {
     else this.nextKey = null;
   }
 
-  private scheduleBlend(cur: TrackAnalysis, forceNow: boolean): void {
-    const queued = this.host.next();
-    if (!this.nextKey || queued?.videoId !== this.nextKey) return;
+  private scheduleBlend(cur: TrackAnalysis, queued: QueuedTrack): void {
+    if (!this.nextKey || this.host.next()?.videoId !== this.nextKey || queued.videoId !== this.nextKey) return;
     const from = this.host.front();
     const to = this.host.back();
-    const next = (this.bothAnalyzed ? analyzer.get(this.nextKey) : null) ?? stubAnalysis(queued, to.durationSec);
+    const real = this.bothAnalyzed ? analyzer.get(this.nextKey) : null;
+    const next = real ?? stubAnalysis(queued, to.durationSec);
     // The outgoing deck runs free (only its scheduled stop applies); the incoming one follows it.
     to.lock(from);
     to.setVolume(1);
     to.eq.reset();
+    to.resetSweep();
+    const natural = this.planNow(cur, queued);
     this.plan = scheduleTransition({
       from,
       to,
       fromAnalysis: cur,
       toAnalysis: next,
+      haveAnalysis: this.bothAnalyzed && real !== null,
       bars: this.transitionBars,
-      forceNow,
+      seamReason: natural.style === 'seam' ? natural.decision.why : null,
     });
+    this.preview = null;
     this.blend = { from, to, handedOff: false };
     const outRate = from.timeline.rateAt(this.host.ctx.currentTime) || 1;
     this.window = {
@@ -471,141 +418,24 @@ export class AutoDJ {
       endSec: this.plan.mixOutTrackTime + this.plan.durationSec * outRate,
     };
     if (!this.bothAnalyzed) this.window = null;
-    const grid = this.plan.style === 'crossfade' ? null : gridOf(cur);
-    this.beatSec = grid ? grid.beatSec / outRate : null;
     this.state = 'scheduled';
     this.onTransition?.(cur, next, this.plan, this.transitionBars);
     trace(
-      `BLEND planned (${this.plan.style}${this.plan.reason ? `: ${this.plan.reason}` : ''}): mixOut=${this.plan.mixOutTrackTime.toFixed(2)} mixIn=${this.plan.mixInTrackTime.toFixed(2)} rate=${this.plan.rate.toFixed(3)} duration=${this.plan.durationSec.toFixed(2)} t0=${this.plan.t0.toFixed(2)}`,
+      `BLEND planned (${this.plan.style} by ${this.plan.strategy}${this.plan.reason ? `: ${this.plan.reason}` : ''}): mixOut=${this.plan.mixOutTrackTime.toFixed(2)} mixIn=${this.plan.mixInTrackTime.toFixed(2)} rate=${this.plan.rate.toFixed(3)} duration=${this.plan.durationSec.toFixed(2)} t0=${this.plan.t0.toFixed(2)}`,
       `front ${audioState(from.audio)}`,
       `back ${audioState(to.audio)}`,
     );
-  }
-
-  /**
-   * BitChord: picks the bars to loop and loads both decks, in the background
-   * while the song plays. Decodes each song once (from the bytes the analysis
-   * kept) and holds only the stretch each deck plays.
-   */
-  private async prepareLoopMix(cur: TrackAnalysis, next: TrackAnalysis): Promise<void> {
-    const key = `${cur.fileKey}>${next.fileKey}`;
-    if (this.loopPreparing === key) return;
-    this.loopPreparing = key;
-    const stillWanted = () => this.loopPreparing === key && this.currentKey === cur.fileKey && this.nextKey === next.fileKey;
-    try {
-      const outGrid = asOutgoing(cur);
-      if (outGrid.gridConfidence < MIN_GRID_CONFIDENCE || next.gridConfidence < MIN_GRID_CONFIDENCE) return;
-      this.loopDecks ??= await this.host.loopDecks();
-      const ctx = this.host.ctx;
-      const [outBytes, inBytes, outSung, inSung] = await Promise.all([
-        analyzer.audioBytes(cur.fileKey),
-        analyzer.audioBytes(next.fileKey),
-        this.host.sungSpans(cur.fileKey).catch(() => null),
-        this.host.sungSpans(next.fileKey).catch(() => null),
-      ]);
-      // One song decoded at a time, and only the stretch each deck plays kept
-      // from it: two whole 48 kHz stereo decodes held together are ~180 MB.
-      const outRegion = regionOf(
-        await ctx.decodeAudioData(outBytes.slice(0)),
-        Math.max(0, cur.durationSec - OUT_REGION_SEC),
-        cur.durationSec,
-      );
-      if (!stillWanted()) return;
-      const inRegion = regionOf(await ctx.decodeAudioData(inBytes.slice(0)), 0, Math.min(next.durationSec, IN_REGION_SEC));
-      if (!stillWanted()) return;
-      const pos = this.host.front().expectedTrackTime ?? 0;
-      const plan = planLoopMix(outGrid, outRegion, next, inRegion, pos + LOOP_SETUP_SEC, { out: outSung, in: inSung });
-      if (!plan) return;
-      const [outDeck, inDeck] = this.loopDecks;
-      await outDeck.load(cur.fileKey, outRegion);
-      await inDeck.load(next.fileKey, inRegion);
-      // the two whole decodes the regions were cut from
-      collectGarbage();
-      if (!stillWanted()) return;
-      this.loopPlan = plan;
-    } catch (error) {
-      console.warn('automix: loop mix not prepared', error);
-    } finally {
-      if (this.loopPreparing === key && !this.loopPlan) this.loopPreparing = null;
-    }
-  }
-
-  /** BitChord: puts the loop mix on the clock: the outgoing element hands over at its loop start. */
-  private async scheduleLoop(cur: TrackAnalysis): Promise<void> {
-    const plan = this.loopPlan!;
-    const queued = this.host.next();
-    if (!this.loopDecks || queued?.videoId !== plan.in.key || cur.fileKey !== plan.out.key) {
-      this.loopPlan = null;
-      return;
-    }
-    const from = this.host.front();
-    const to = this.host.back();
-    await from.anchorPrecise();
-    const now = this.host.ctx.currentTime;
-    const t0 = from.timeline.ctxTimeAt(plan.out.loop[0], now);
-    if (t0 === null || t0 - now < 1) {
-      this.loopPlan = null;
-      return;
-    }
-    const [outDeck, inDeck] = this.loopDecks;
-    const times = scheduleLoopMix(plan, outDeck, inDeck, t0);
-    trace(
-      `LOOP planned: out=${plan.out.key}@${plan.out.loop.map((s) => s.toFixed(1))} in=${plan.in.key}@${plan.in.loop.map((s) => s.toFixed(1))} fold=${plan.fold}`,
-      `t0=${t0.toFixed(2)} (now=${now.toFixed(2)}) releaseAt=${times.releaseAt.toFixed(2)} elementAt=${times.elementAt.toFixed(2)} elementTrackTime=${times.elementTrackTime.toFixed(2)} handoffAt=${times.handoffAt.toFixed(2)}`,
-      `front ${audioState(from.audio)}`,
-      `back ${audioState(to.audio)}`,
-    );
-    this.host.hold(true);
-
-    // the outgoing element hands its sound to the deck at the loop start, then pauses
-    const og = from.gain.gain;
-    og.cancelScheduledValues(now);
-    og.setValueAtTime(1, t0 - 0.025);
-    og.linearRampToValueAtTime(0, t0);
-    from.pauseAt(t0 + 0.06);
-    // the incoming element starts unheard 1.5 s early, held to the deck's clock, and takes over
-    const ig = to.gain.gain;
-    ig.cancelScheduledValues(now);
-    ig.setValueAtTime(0, now);
-    ig.setValueAtTime(0, times.elementAt);
-    ig.linearRampToValueAtTime(1, times.elementAt + 0.025);
-    to.eq.reset();
-    to.playAt({ ctxTime: times.elementAt - 1.5, trackTime: times.elementTrackTime - 1.5, rate: 1 });
-    to.lock(null);
-
-    this.loopTimes = times;
-    this.plan = {
-      t0,
-      durationSec: times.elementAt - t0,
-      mixInTrackTime: plan.in.loop[0],
-      mixOutTrackTime: plan.out.loop[0],
-      rate: plan.fold,
-      fallback: false,
-      style: 'loop',
-      reason: null,
-    };
-    this.blend = { from, to, handedOff: false };
-    this.window = { videoId: cur.fileKey, startSec: plan.out.loop[0], endSec: plan.out.loop[1] };
-    this.beatSec = plan.out.beatSec;
-    this.state = 'scheduled';
   }
 
   private completeTransition(): void {
     const blend = this.blend;
     if (blend) {
       trace(
-        `COMPLETE now=${this.host.ctx.currentTime.toFixed(2)} loop=${this.loopTimes !== null}`,
+        `COMPLETE now=${this.host.ctx.currentTime.toFixed(2)}`,
         `from ${audioState(blend.from.audio)}`,
         `to ${audioState(blend.to.audio)}`,
       );
     }
-    if (blend && this.loopTimes && this.loopDecks) {
-      for (const d of this.loopDecks) d.unload();
-      this.loopTimes = null;
-      this.host.hold(false);
-    }
-    this.loopPlan = null;
-    this.loopPreparing = null;
     if (blend) {
       if (!blend.handedOff) this.host.handoff();
       blend.from.cancel();
@@ -622,6 +452,8 @@ export class AutoDJ {
     this.nextKey = null;
     this.nextLoadedKey = null;
     this.plan = null;
+    this.preview = null;
+    this.seekTarget = null;
     this.blend = null;
     this.window = null;
     this.candidates = [];

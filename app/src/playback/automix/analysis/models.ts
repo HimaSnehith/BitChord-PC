@@ -20,8 +20,18 @@ import * as ort from 'onnxruntime-web/wasm';
 import ortWasmUrl from 'onnxruntime-web/ort-wasm-simd-threaded.wasm?url';
 
 ort.env.wasm.wasmPaths = { wasm: ortWasmUrl };
-// No cross-origin isolation here, so no SharedArrayBuffer: one thread.
-ort.env.wasm.numThreads = 1;
+/**
+ * WebAssembly threads need SharedArrayBuffer, which a page has only when it is
+ * cross-origin isolated: the desktop app sends the headers for that on
+ * Windows, macOS and Linux alike (desktop/src/main.ts, ISOLATION_HEADERS).
+ * Up to 4 threads (Beat This! and open-unmix gain little past that), one
+ * core left for playback; without isolation, one thread as before.
+ */
+export const MODEL_THREADS =
+  typeof SharedArrayBuffer !== 'undefined' && (self as { crossOriginIsolated?: boolean }).crossOriginIsolated
+    ? Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1))
+    : 1;
+ort.env.wasm.numThreads = MODEL_THREADS;
 
 // ---- FFT (radix-2, in place), as the native code -------------------------------------------
 
@@ -166,13 +176,23 @@ export function beatSpectrogram(samples: Float32Array): { values: Float32Array; 
  * beat_this_int8.onnx also quantized the convolutions and finds no beats;
  * this one matches the float model on 99-100% of beats and every downbeat.
  */
-const BEAT_MODEL_URL = '/models/beat_this_final0_q8.onnx';
+const BEAT_MODEL = 'beat_this_final0_q8.onnx';
 const CHUNK_FRAMES = 1500;
 const BORDER_FRAMES = 6;
 const PEAK_WINDOW = 7;
 const MIN_BEATS = 8;
 
 let beatSession: Promise<ort.InferenceSession | null> | null = null;
+
+/**
+ * Where the models are read from: the site's own /models/ in a browser, or on desktop
+ * bitchord-model://local/, where the app keeps the copies it downloaded on first use
+ * (desktop/src/models.ts). A worker is told by the page, which alone can see the desktop.
+ */
+let modelBase = '/models/';
+export function setModelBase(base: string) {
+  modelBase = base;
+}
 
 function session(url: string): Promise<ort.InferenceSession | null> {
   return ort.InferenceSession.create(url, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' }).catch(
@@ -197,7 +217,7 @@ export interface ModelGrid {
 export async function trackBeats(pcm: Float32Array, offsetSec: number): Promise<ModelGrid | null> {
   const spec = beatSpectrogram(pcm);
   if (!spec) return null;
-  beatSession ??= session(BEAT_MODEL_URL);
+  beatSession ??= session(modelBase + BEAT_MODEL);
   const s = await beatSession;
   if (!s) return null;
 
@@ -373,7 +393,7 @@ async function vocalRun(left: Float32Array, right: Float32Array) {
   if (left.length <= pad + 1 || left.length !== right.length) return null;
   const frames = Math.floor((left.length + 2 * pad - VOCAL_FFT) / VOCAL_HOP) + 1;
   if (frames > VOCAL_FRAMES) return null;
-  vocalSession ??= session('/models/vocals_umxhq_int8.onnx');
+  vocalSession ??= session(modelBase + 'vocals_umxhq_int8.onnx');
   const s = await vocalSession;
   if (!s) return null;
 
@@ -402,7 +422,7 @@ async function vocalRun(left: Float32Array, right: Float32Array) {
 /** Dev: the raw model run over the first chunk of [pcm], for checking the front end against the phone. */
 export async function debugBeatLogits(pcm: Float32Array, level: 'disabled' | 'basic' | 'extended' | 'all' = 'all') {
   const spec = beatSpectrogram(pcm)!;
-  const s = await ort.InferenceSession.create(BEAT_MODEL_URL, { executionProviders: ['wasm'], graphOptimizationLevel: level });
+  const s = await ort.InferenceSession.create(modelBase + BEAT_MODEL, { executionProviders: ['wasm'], graphOptimizationLevel: level });
   const len = Math.min(CHUNK_FRAMES, spec.frames);
   const out = await s.run({ [s.inputNames[0]!]: new ort.Tensor('float32', spec.values.slice(0, len * BEAT_MELS), [1, len, BEAT_MELS]) });
   return { spec, inputs: s.inputNames, outputs: s.outputNames, beat: out[s.outputNames[0]!]!.data as Float32Array, down: out[s.outputNames[1]!]!.data as Float32Array };

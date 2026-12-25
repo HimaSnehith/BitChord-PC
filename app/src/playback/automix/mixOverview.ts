@@ -3,8 +3,10 @@ import { artworkAtPixels } from '@/lib/artwork';
 import { analyzer } from './analysis/analyzer';
 import type { CamelotKey, TrackAnalysis } from './analysis/types';
 import type { AutoDJSnapshot } from './engine/autodj';
-import { asOutgoing, downbeatAtOrAfter, gridOf, phraseAtOrAfter, phraseAtOrBefore } from './engine/grid';
-import { MIN_GRID_CONFIDENCE, plannedBars, stretchAllowed } from './engine/transition-scheduler';
+import { asOutgoing, gridOf } from './engine/grid';
+import { planTransition } from './engine/planner';
+import { laneValue, STYLES, type StyleId } from './engine/styles';
+import { describePlan, type TransitionPlan } from './engine/transition-scheduler';
 
 /** Matches CrossfadeController.MIX_VIEW_CONTEXT & MixViewPopup.ContextFraction. */
 export const MIX_VIEW_CONTEXT = 0.24;
@@ -53,6 +55,8 @@ export interface MixDeckView {
   waveEnd: number;
   analysing: boolean;
   decoding: boolean;
+  /** Not analysed and not going to be (a track picked from an addon, or a failed analysis): nothing to wait for. */
+  unavailable: boolean;
   low: Float32Array;
   mid: Float32Array;
   high: Float32Array;
@@ -70,7 +74,9 @@ export interface MixTransitionView {
   fadeOut: number[];
   fadeIn: number[];
   bassSwapAt: number;
-  style: 'blend' | 'filter' | 'crossfade' | 'loop';
+  style: StyleId;
+  /** What the stats line and the dialog call the style. */
+  styleName: string;
   live: boolean;
 }
 
@@ -348,13 +354,15 @@ export function computeBeatMarks(analysis: TrackAnalysis | null, outStart: numbe
   return marks;
 }
 
-function sampleEqualPowerCurves(samples = MIX_VIEW_FADER_POINTS): { fadeOut: number[]; fadeIn: number[] } {
+/** The style's own gain lanes over the blend, for the faders drawn over the waveforms. */
+function sampleStyleCurves(id: StyleId, samples = MIX_VIEW_FADER_POINTS): { fadeOut: number[]; fadeIn: number[] } {
+  const style = STYLES[id];
   const fadeOut: number[] = [];
   const fadeIn: number[] = [];
   for (let i = 0; i < samples; i++) {
     const t = i / Math.max(1, samples - 1);
-    fadeOut.push(Math.cos((t * Math.PI) / 2));
-    fadeIn.push(Math.sin((t * Math.PI) / 2));
+    fadeOut.push(laneValue('gain', style.out.gain, t));
+    fadeIn.push(laneValue('gain', style.in.gain, t));
   }
   return { fadeOut, fadeIn };
 }
@@ -381,91 +389,46 @@ export function buildMixTransitionView(input: PlanOverviewInput): MixTransitionV
 
   const outDur = (outAnalysis?.durationSec && outAnalysis.durationSec > 0 ? outAnalysis.durationSec : null) ?? outTrack.durationSec ?? outDurationFallbackSec;
   const inDur = (inAnalysis?.durationSec && inAnalysis.durationSec > 0 ? inAnalysis.durationSec : null) ?? inTrack.durationSec ?? 0;
-  const outAnalysing = outAnalysis === null;
-  const inAnalysing = inAnalysis === null;
+  // Only a song queued or in progress is analysing; a skipped (addon) or failed one isn't coming.
+  const gaveUp = (id: string) => {
+    const status = analyzer.statusOf(id);
+    return status === 'skipped' || status === 'error';
+  };
+  const outUnavailable = outAnalysis === null && gaveUp(outTrack.videoId);
+  const inUnavailable = inAnalysis === null && gaveUp(inTrack.videoId);
+  const outAnalysing = outAnalysis === null && !outUnavailable;
+  const inAnalysing = inAnalysis === null && !inUnavailable;
 
-  const plan = automixState?.plan ?? null;
-  const loop = automixState?.loop ?? null;
-  const scheduled = automixState?.state === 'scheduled' && plan !== null;
+  const scheduled = automixState?.state === 'scheduled' && automixState.plan !== null;
+  // The loop's own plan when it is for this pair (scheduled, or its preview, which knows the album and seek rules);
+  // otherwise the planner's natural plan for the two analyses.
+  const snapPlan =
+    automixState?.plan && automixState.currentKey === outTrack.videoId && (scheduled || automixState.nextKey === inTrack.videoId)
+      ? automixState.plan
+      : null;
+  let plan: TransitionPlan | null = snapPlan;
+  if (!plan && outAnalysis && inAnalysis) {
+    plan = describePlan(
+      planTransition({ out: outAnalysis, in: inAnalysis, haveAnalysis: true, earliestOutSec: 0, outRate: 1, maxBars: automixBars }),
+      0,
+    );
+  }
 
   let outStart = 0;
   let outEnd = 12;
   let inStart = 0;
   let inEnd = 12;
   let beatSec = 0;
-  let style: MixTransitionView['style'] = 'blend';
+  let style: StyleId = 'crossfade';
 
-  if (scheduled && plan) {
+  if (plan) {
     style = plan.style;
     outStart = plan.mixOutTrackTime;
     outEnd = Math.max(outStart + 0.5, outStart + plan.durationSec);
     inStart = plan.mixInTrackTime;
-    inEnd = Math.max(inStart + 0.5, inStart + plan.durationSec * (plan.rate || 1));
+    inEnd = Math.max(inStart + 0.5, inStart + (plan.durationSec - plan.inStartDelaySec) * (plan.rate || 1));
     const outGrid = outAnalysis ? gridOf(asOutgoing(outAnalysis)) : null;
-    beatSec = automixState?.beatSec ?? (plan.style === 'crossfade' ? 0 : (outGrid?.beatSec ?? 0));
-  } else if (loop && loop.out.key === outTrack.videoId && loop.in.key === inTrack.videoId) {
-    style = 'loop';
-    [outStart, outEnd] = loop.out.loop;
-    [inStart, inEnd] = loop.in.loop;
-    beatSec = loop.out.beatSec;
-  } else if (outAnalysis && inAnalysis) {
-    const outCur = asOutgoing(outAnalysis);
-    const outGrid = gridOf(outCur);
-    const inGrid = gridOf(inAnalysis);
-    const gridsUsable =
-      outGrid !== null &&
-      inGrid !== null &&
-      outCur.gridConfidence >= MIN_GRID_CONFIDENCE &&
-      inAnalysis.gridConfidence >= MIN_GRID_CONFIDENCE;
-
-    if (!outGrid || outCur.gridConfidence < MIN_GRID_CONFIDENCE) {
-      style = 'crossfade';
-      const target = Math.max(0, (outCur.outroStartSec ?? outDur) - 12);
-      outStart = target;
-      outEnd = target + 12;
-      inStart = inAnalysis.introEndSec ?? 0;
-      inEnd = inStart + 12;
-    } else if (!gridsUsable) {
-      style = 'filter';
-      const bars = Math.min(automixBars, 8);
-      const span = bars * outGrid.barSec;
-      outStart = Math.max(0, phraseAtOrBefore(outGrid, (outCur.outroStartSec ?? outDur) - span));
-      outEnd = outStart + span;
-      inStart = inGrid ? inGrid.downbeatSec : Math.min(inAnalysis.introEndSec ?? 0, 1);
-      inEnd = inStart + span;
-      beatSec = outGrid.beatSec;
-    } else {
-      const rawRate = outGrid.bpm / inGrid.bpm;
-      const rate = [rawRate, rawRate / 2, rawRate * 2].reduce((best, r) =>
-        Math.abs(r - 1) < Math.abs(best - 1) ? r : best,
-      );
-      if (!stretchAllowed(rate)) {
-        style = 'filter';
-        const bars = Math.min(automixBars, 8);
-        const span = bars * outGrid.barSec;
-        outStart = Math.max(0, phraseAtOrBefore(outGrid, (outCur.outroStartSec ?? outDur) - span));
-        outEnd = outStart + span;
-        inStart = inGrid.downbeatSec;
-        inEnd = inStart + span;
-        beatSec = outGrid.beatSec;
-      } else {
-        style = 'blend';
-        const bars = plannedBars(automixBars, outCur, inAnalysis, 1);
-        const span = bars * 4 * (60 / outGrid.bpm);
-        outStart = Math.max(
-          0,
-          Math.min(
-            phraseAtOrBefore(outGrid, (outCur.outroStartSec ?? outDur) - span),
-            phraseAtOrBefore(outGrid, outDur - span - outGrid.barSec),
-          ),
-        );
-        outEnd = outStart + span;
-        const fullPhrase = phraseAtOrAfter(inGrid, Math.max(inAnalysis.introEndSec ?? 0, inGrid.downbeatSec));
-        inStart = Math.max(inGrid.downbeatSec, fullPhrase - span * rate);
-        inEnd = inStart + span * rate;
-        beatSec = outGrid.beatSec;
-      }
-    }
+    beatSec = plan.onGrid ? ((scheduled ? automixState?.beatSec : null) ?? outGrid?.beatSec ?? 0) : 0;
   } else {
     // Still analyzing one or both sides: give sensible placeholder spans until measurement finishes.
     const fallbackOutEnd = outDur > 0 ? outDur : 180;
@@ -482,19 +445,14 @@ export function buildMixTransitionView(input: PlanOverviewInput): MixTransitionV
   const inWaveStart = Math.max(0, inStart - inSpan * MIX_VIEW_CONTEXT);
   const inWaveEnd = inDur > 0 ? Math.min(inDur, inEnd + inSpan * MIX_VIEW_CONTEXT) : inEnd + inSpan * MIX_VIEW_CONTEXT;
 
-  const outBands = !outAnalysing ? getCachedMixWaveform(outTrack.videoId, outWaveStart, outWaveEnd) : null;
-  const inBands = !inAnalysing ? getCachedMixWaveform(inTrack.videoId, inWaveStart, inWaveEnd) : null;
+  const outBands = outAnalysis ? getCachedMixWaveform(outTrack.videoId, outWaveStart, outWaveEnd) : null;
+  const inBands = inAnalysis ? getCachedMixWaveform(inTrack.videoId, inWaveStart, inWaveEnd) : null;
 
   const outGrid = outAnalysis ? gridOf(asOutgoing(outAnalysis)) : null;
   const inGrid = inAnalysis ? gridOf(inAnalysis) : null;
-  const beats =
-    style === 'loop' && loop
-      ? Math.round(loop.totalBars * 4)
-      : beatSec > 0
-        ? Math.round(outSpan / beatSec)
-        : 0;
-  const beatMarks = style === 'crossfade' ? [] : computeBeatMarks(outAnalysis, outStart, outEnd, beatSec);
-  const { fadeOut, fadeIn } = sampleEqualPowerCurves();
+  const beats = beatSec > 0 ? Math.round(outSpan / beatSec) : 0;
+  const beatMarks = beatSec > 0 ? computeBeatMarks(outAnalysis, outStart, outEnd, beatSec) : [];
+  const { fadeOut, fadeIn } = sampleStyleCurves(style);
 
   return {
     outgoing: {
@@ -502,13 +460,14 @@ export function buildMixTransitionView(input: PlanOverviewInput): MixTransitionV
       title: outTrack.title,
       artist: outTrack.artists.map((a) => a.name).filter(Boolean).join(', '),
       artworkUrl: outTrack.thumbnail,
-      bpm: !outAnalysing ? (outGrid?.bpm ?? outAnalysis.bpm ?? 0) : 0,
-      camelot: !outAnalysing ? camelotBadge(outAnalysis.camelot, outAnalysis.keyName) : null,
+      bpm: outAnalysis ? (outGrid?.bpm ?? outAnalysis.bpm ?? 0) : 0,
+      camelot: outAnalysis ? camelotBadge(outAnalysis.camelot, outAnalysis.keyName) : null,
       durationSec: outDur,
       waveStart: outWaveStart,
       waveEnd: outWaveEnd,
       analysing: outAnalysing,
-      decoding: !outAnalysing && outBands === null,
+      decoding: outAnalysis !== null && outBands === null,
+      unavailable: outUnavailable,
       low: outBands?.low ?? EMPTY_BAND,
       mid: outBands?.mid ?? EMPTY_BAND,
       high: outBands?.high ?? EMPTY_BAND,
@@ -518,13 +477,14 @@ export function buildMixTransitionView(input: PlanOverviewInput): MixTransitionV
       title: inTrack.title,
       artist: inTrack.artists.map((a) => a.name).filter(Boolean).join(', '),
       artworkUrl: inTrack.thumbnail,
-      bpm: !inAnalysing ? (inGrid?.bpm ?? inAnalysis.bpm ?? 0) : 0,
-      camelot: !inAnalysing ? camelotBadge(inAnalysis.camelot, inAnalysis.keyName) : null,
+      bpm: inAnalysis ? (inGrid?.bpm ?? inAnalysis.bpm ?? 0) : 0,
+      camelot: inAnalysis ? camelotBadge(inAnalysis.camelot, inAnalysis.keyName) : null,
       durationSec: inDur,
       waveStart: inWaveStart,
       waveEnd: inWaveEnd,
       analysing: inAnalysing,
-      decoding: !inAnalysing && inBands === null,
+      decoding: inAnalysis !== null && inBands === null,
+      unavailable: inUnavailable,
       low: inBands?.low ?? EMPTY_BAND,
       mid: inBands?.mid ?? EMPTY_BAND,
       high: inBands?.high ?? EMPTY_BAND,
@@ -537,8 +497,9 @@ export function buildMixTransitionView(input: PlanOverviewInput): MixTransitionV
     beatMarks,
     fadeOut,
     fadeIn,
-    bassSwapAt: style === 'crossfade' ? -1 : 0.5,
+    bassSwapAt: plan?.bassSwapAt ?? -1,
     style,
+    styleName: STYLES[style].name,
     live: scheduled,
   };
 }

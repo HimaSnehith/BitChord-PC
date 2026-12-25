@@ -9,13 +9,14 @@
  * BitChord: one track per worker. The analyzer ends it after each answer,
  * because essentia's WebAssembly heap only ever grows (to ~150 MB on a
  * song) and a worker kept alive would hold that for good. The models run
- * after, in their own worker (models.worker.ts), so the two heaps are never
- * held at once.
+ * before, in their own worker (models.worker.ts), so the two heaps are never
+ * held at once; the rhythm step runs only for a side they found no grid for.
  */
 import { EssentiaWASM } from 'essentia.js/dist/essentia-wasm.es.js';
 import Essentia from 'essentia.js/dist/essentia.js-core.es.js';
 import { fitGrid, normalizeTempo, findDownbeat } from './beatgrid';
 import { energyCurve, detectIntroOutro } from './energy';
+import { audibleBounds } from './audible';
 import { toCamelot } from './camelot';
 import type { BeatSide, LocalGrid, VocalWindow } from './types';
 
@@ -25,6 +26,13 @@ export interface AnalyzeRequest {
   /** Mono, 44.1 kHz: essentia's key, energy and fallback rhythm. */
   samples: Float32Array;
   sampleRate: number;
+  /**
+   * BitChord: the grids Beat This! found (models.worker.ts), which essentia's
+   * RhythmExtractor then isn't run for: it is the slowest step here, and only
+   * the fallback. Undefined or null: essentia fits that side itself.
+   */
+  headGrid?: LocalGrid | null;
+  tailGrid?: LocalGrid | null;
 }
 
 export interface AnalyzeResponse {
@@ -46,6 +54,8 @@ export interface AnalysisResult {
   energyCurve: number[];
   introEndSec: number | null;
   outroStartSec: number | null;
+  audibleStartSec: number;
+  audibleEndSec: number;
   tailGrid: LocalGrid | null;
   headBeats: BeatSide | null;
   tailBeats: BeatSide | null;
@@ -60,18 +70,18 @@ const ready = new Promise<void>((resolve) => {
 let essentia: Essentia | null = null;
 
 self.onmessage = async (ev: MessageEvent<AnalyzeRequest>) => {
-  const { fileKey, samples, sampleRate } = ev.data;
+  const { fileKey, samples, sampleRate, headGrid, tailGrid } = ev.data;
   try {
     await ready;
     essentia ??= new Essentia(EssentiaWASM);
-    const result = analyze(essentia, samples, sampleRate);
+    const result = analyze(essentia, samples, sampleRate, headGrid ?? null, tailGrid ?? null);
     postMessage({ type: 'result', fileKey, result } satisfies AnalyzeResponse);
   } catch (e) {
     postMessage({ type: 'error', fileKey, message: String(e) } satisfies AnalyzeResponse);
   }
 };
 
-function analyze(ess: Essentia, samples: Float32Array, sampleRate: number): AnalysisResult {
+function analyze(ess: Essentia, samples: Float32Array, sampleRate: number, knownHead: LocalGrid | null, knownTail: LocalGrid | null): AnalysisResult {
   const durationSec = samples.length / sampleRate;
   // BitChord: the rhythm windows first, each copied into the WebAssembly heap
   // and freed again, and only then the whole track for the key: the heap only
@@ -80,8 +90,10 @@ function analyze(ess: Essentia, samples: Float32Array, sampleRate: number): Anal
   // BitChord: AutoMix ran this once over the whole track. It runs here over
   // the opening (where the track is mixed in) and the last two minutes
   // (where it is mixed out), each with its own grid and confidence.
-  const head = rhythmGrid(ess, samples, sampleRate, 0, Math.min(durationSec, HEAD_SEC));
-  const tailGrid = durationSec > HEAD_SEC ? rhythmGrid(ess, samples, sampleRate, Math.max(0, durationSec - TAIL_SEC), durationSec) : head;
+  // BitChord: a side Beat This! has a grid for skips essentia's rhythm.
+  const head = knownHead ?? rhythmGrid(ess, samples, sampleRate, 0, Math.min(durationSec, HEAD_SEC));
+  const tailGrid =
+    knownTail ?? (durationSec > HEAD_SEC ? rhythmGrid(ess, samples, sampleRate, Math.max(0, durationSec - TAIL_SEC), durationSec) : head);
   const bpm = head?.bpm ?? tailGrid?.bpm ?? null;
   const beatIntervalSec = head?.beatIntervalSec ?? null;
   const firstDownbeatSec = head?.firstDownbeatSec ?? null;
@@ -102,6 +114,7 @@ function analyze(ess: Essentia, samples: Float32Array, sampleRate: number): Anal
   const curve = energyCurve(samples, sampleRate, windowSec);
   const { introEndSec, outroStartSec } = detectIntroOutro(curve, windowSec, durationSec);
   const energy = curve.reduce((a, b) => a + b, 0) / Math.max(1, curve.length);
+  const { audibleStartSec, audibleEndSec } = audibleBounds(samples, sampleRate);
 
   return {
     bpm,
@@ -115,6 +128,8 @@ function analyze(ess: Essentia, samples: Float32Array, sampleRate: number): Anal
     energyCurve: curve,
     introEndSec,
     outroStartSec,
+    audibleStartSec,
+    audibleEndSec,
     tailGrid,
     headBeats: null,
     tailBeats: null,

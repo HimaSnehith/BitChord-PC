@@ -1,46 +1,66 @@
 /**
- * Karaoke's state (SPEC.md): on for this visit only, the vocal level kept across visits,
- * what it is doing, and which track the lyrics found word-timed lyrics for. No imports
- * beyond zustand, so the player can read it without loading the rest of Karaoke.
+ * Karaoke's state (SPEC.md): whether it is offered at all (Settings, in beta, as on the
+ * phone), on for this visit only, the vocal level kept across visits, and what it is doing.
+ * No imports beyond zustand, so the player can read it without loading the rest of Karaoke.
  */
 import { create } from 'zustand';
 
 export type KaraokeStatus = 'off' | 'preparing' | 'singing' | 'failed';
 
 interface KaraokeState {
+  /** Offered at all: without it the lyrics have no mic. Kept across visits. */
+  feature: boolean;
   on: boolean;
   /** 1 the original vocal, 0 as much of it out as the mask finds. */
   level: number;
   status: KaraokeStatus;
-  /** The track whose lyrics are timed word by word; only it is cut, any other plays as it is. */
-  singable: string | null;
   /** How far the cut holds the sound back, for the playhead; 0 while it isn't in the graph. */
   latencySec: number;
 }
 
+const FEATURE_KEY = 'bitchord:karaoke';
 const LEVEL_KEY = 'bitchord:karaoke-level';
 
+function stored(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
 function storedLevel(): number {
-  const level = Number(localStorage.getItem(LEVEL_KEY));
-  return localStorage.getItem(LEVEL_KEY) !== null && Number.isFinite(level) ? Math.min(1, Math.max(0, level)) : 0.2;
+  const raw = stored(LEVEL_KEY);
+  const level = Number(raw);
+  return raw !== null && Number.isFinite(level) ? Math.min(1, Math.max(0, level)) : 0.2;
 }
 
 export const useKaraoke = create<KaraokeState>()(() => ({
+  feature: stored(FEATURE_KEY) === '1',
   on: false,
   level: storedLevel(),
   status: 'off',
-  singable: null,
   latencySec: 0,
 }));
 
-export const setKaraokeOn = (on: boolean) => useKaraoke.setState({ on });
+export const setKaraokeOn = (on: boolean) => useKaraoke.setState((s) => ({ on: on && s.feature }));
+
+/** Settings' switch; turning it off turns Karaoke off too. */
+export function setKaraokeFeature(feature: boolean) {
+  useKaraoke.setState((s) => ({ feature, on: feature && s.on }));
+  try {
+    localStorage.setItem(FEATURE_KEY, feature ? '1' : '0');
+  } catch {
+    // private mode: for this visit only
+  }
+}
 
 export function setKaraokeLevel(level: number) {
   const clamped = Math.min(1, Math.max(0, level));
   useKaraoke.setState({ level: clamped });
-  localStorage.setItem(LEVEL_KEY, String(clamped));
+  try {
+    localStorage.setItem(LEVEL_KEY, String(clamped));
+  } catch {
+    // private mode: for this visit only
+  }
 }
-
-export const setKaraokeSingable = (videoId: string | null) => {
-  if (useKaraoke.getState().singable !== videoId) useKaraoke.setState({ singable: videoId });
-};

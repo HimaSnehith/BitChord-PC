@@ -66,6 +66,13 @@ export interface TrackAnalysis {
   energyCurve: number[];
   introEndSec: number | null;
   outroStartSec: number | null;
+  /**
+   * BitChord: where the song's sound starts and ends (-45 dB under its
+   * loudest), so a mix skips a silent lead-in and dead air at the end.
+   * Absent on analyses made before it was measured.
+   */
+  audibleStartSec?: number;
+  audibleEndSec?: number;
   /** BitChord: the grid where the track is mixed out; null when no beat was found there. */
   tailGrid?: LocalGrid | null;
   /** BitChord: Beat This! over the opening (where it's mixed in) and the end (where it's mixed out). */
@@ -74,7 +81,7 @@ export interface TrackAnalysis {
   /**
    * BitChord: YouTube serves this as a music video, not the song. Its audio
    * often differs from the album cut (a spoken intro, a longer outro), so its
-   * synced lyrics don't line up, and the loop mix leaves it alone.
+   * synced lyrics don't line up.
    */
   musicVideo?: boolean;
   /** BitChord: vocal curves over the opening and the end; empty when the model couldn't run. */

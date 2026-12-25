@@ -22,6 +22,11 @@ const { loadEnv } = await import(pathToFileURL(vitePath).href);
 const appEnv = { ...loadEnv('production', appDir, 'BITCHORD_'), ...process.env };
 const addonAuthUrl = (appEnv.BITCHORD_ADDON_AUTH_URL ?? '').trim();
 if (!addonAuthUrl) console.warn('BITCHORD_ADDON_AUTH_URL is not set (app/.env.local): addons that ask for BitChord auth won’t work in this build.');
+// Last.fm's API key and shared secret (the phone's LASTFM_API_KEY/LASTFM_SECRET), for
+// scrobbling (src/scrobble.ts). Only the main process signs with them; the site never sees them.
+const lastfmApiKey = (appEnv.BITCHORD_LASTFM_API_KEY ?? '').trim();
+const lastfmSecret = (appEnv.BITCHORD_LASTFM_SECRET ?? '').trim();
+if (!lastfmApiKey || !lastfmSecret) console.warn('BITCHORD_LASTFM_API_KEY / BITCHORD_LASTFM_SECRET are not set (app/.env.local): Last.fm scrobbling won’t be offered in this build.');
 
 if (process.argv.includes('--with-app')) {
   // app's own Vite, with its own config (and its check for the party server).
@@ -33,6 +38,9 @@ if (process.argv.includes('--with-app')) {
   cpSync(`${appDir}dist`, renderer, { recursive: true });
   // The extension's zips are for browsers; the desktop app is its own bridge.
   rmSync(`${renderer}/downloads`, { recursive: true, force: true });
+  // Automix's and Karaoke's models are fetched on first use from the BitChord (Android)
+  // release, as on the phone, rather than shipped in every installer (src/models.ts).
+  rmSync(`${renderer}/models`, { recursive: true, force: true });
   console.log('renderer/ ← app/dist');
 }
 
@@ -47,6 +55,8 @@ const common = {
     'import.meta.env.FIREFOX': 'false',
     __DISCORD_PRESENCE__: 'true',
     __ADDON_AUTH_URL__: JSON.stringify(addonAuthUrl),
+    __LASTFM_API_KEY__: JSON.stringify(lastfmApiKey),
+    __LASTFM_SECRET__: JSON.stringify(lastfmSecret),
   },
 };
 

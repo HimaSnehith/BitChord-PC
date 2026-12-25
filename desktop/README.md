@@ -25,6 +25,8 @@ The song's menu has Upgrade Quality and Revert to Original (a revert is remember
 
 **Addon auth.** The phone proves it's the genuine app with hardware key attestation; a computer can't. The desktop checks in at the auth service's `POST /v1/attest-desktop` (bitchordAddonAuth) on its own, the first time an addon asks for auth: a fresh P-256 key and the service's challenge signed with it. The service admits any desktop, so the token proves nothing about the app; its `sl` claim is `desktop`, and an addon that wants the phone only refuses those. The token is bound to that key, and every request to an addon that asks for auth carries it and a fresh proof, exactly as on the phone, so addon verifiers need no change. The service's address comes from `BITCHORD_ADDON_AUTH_URL` at build time (`app/.env.local`; in CI the repository secret of that name), so it isn't in the source; set at run time, the same variable points the app at a staging service.
 
+**Scrobbling.** Last.fm, ListenBrainz and Resonance, as on the phone (`src/scrobble.ts`, Settings › Account & Integrations › Scrobbling). The page decides when a play counts; the main process holds the accounts (sealed with `safeStorage`), signs Last.fm's calls and keeps a retry queue in `bitchord-scrobbling.json`. Last.fm signs in on the web: the app opens last.fm in the browser and waits for the approval. Its API key and shared secret are the phone's, compiled into the main process from `BITCHORD_LASTFM_API_KEY` and `BITCHORD_LASTFM_SECRET` (`app/.env.local`; in CI the repository secrets `LASTFM_API_KEY` and `LASTFM_SECRET`), so the site never carries them. Without them a build still offers ListenBrainz and Resonance.
+
 Listen Together: the party server accepts native clients, which send no `Origin`. The app removes `Origin` from requests to the party API, as the Android app does.
 
 ## Develop
@@ -49,7 +51,7 @@ This writes the installer for the current OS to `release/`. CI (`.github/workflo
 - **macOS**: DMG (Apple silicon and Intel), ad-hoc signed
 - **Linux**: AppImage and .deb (x64)
 
-A push to `main` or a pull request builds all three and keeps the installers as run artifacts. *Run workflow* does the same on any branch and adds `SHA256SUMS` and build provenance attestations. When a GitHub release is published, the workflow builds with the version from the tag (`v1.10` becomes `1.10.0`), signs where the signing secrets exist, and attaches the installers and `SHA256SUMS` to that release. A release build needs the repository secrets `VITE_PARTY_SERVER_URL` and `BITCHORD_ADDON_AUTH_URL`.
+A push to `main` or a pull request builds all three and keeps the installers as run artifacts. *Run workflow* does the same on any branch and adds `SHA256SUMS` and build provenance attestations. When a GitHub release is published, the workflow builds with the version from the tag (`v1.10` becomes `1.10.0`), signs where the signing secrets exist, and attaches the installers and `SHA256SUMS` to that release. A release build needs the repository secrets `VITE_PARTY_SERVER_URL`, `BITCHORD_ADDON_AUTH_URL`, `LASTFM_API_KEY` and `LASTFM_SECRET`.
 
 The icon is `build/icon.png`, rendered from `app/public/favicon.svg` by `corepack pnpm --dir desktop icon`.
 

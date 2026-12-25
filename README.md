@@ -43,7 +43,7 @@ Looking for the phone, TV or watch app? It lives in **[kushagrasinghx/BitChord](
 - **Search, browse and play** anything on YouTube Music: Home, New, artists, albums, playlists and your Library.
 - **Bit-Perfect output** — lossless tracks go to your DAC unchanged, at each track's own rate and bit depth (Windows).
 - **Equal-power crossfade**, adjustable, or **Automix** — DJ-style transitions on the beat, with tempo and key analysis.
-- **Karaoke** — turn the vocals down with a slider, using the same engine as the Android app.
+- **Karaoke** — turn the vocals down with a slider on any song, using the same engine as the Android app. Opt-in (beta) in Settings → Playback; Automix stops while it is on.
 - **Offline downloads** — a downloads library with embedded tags and artwork.
 - **Sleep timer**, version switching and a quality badge for Lossless, Hi-Res and Dolby.
 

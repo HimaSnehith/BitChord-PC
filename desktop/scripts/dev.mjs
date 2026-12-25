@@ -45,7 +45,10 @@ if (build.status !== 0) {
 }
 
 const electronBin = createRequire(`${desktopDir}package.json`)('electron');
-const electron = spawn(electronBin, ['.', '--dev'], { cwd: desktopDir, stdio: 'inherit' });
+// BITCHORD_DEBUG_PORT=9222 opens Chrome's remote debugging on loopback, to read the renderer's console from outside.
+const debugPort = process.env.BITCHORD_DEBUG_PORT;
+const electronArgs = ['.', '--dev', ...(debugPort ? [`--remote-debugging-port=${Number(debugPort)}`, '--remote-debugging-address=127.0.0.1'] : [])];
+const electron = spawn(electronBin, electronArgs, { cwd: desktopDir, stdio: 'inherit' });
 
 const shutdown = async (code = 0) => {
   if (!electron.killed && electron.exitCode === null) electron.kill();

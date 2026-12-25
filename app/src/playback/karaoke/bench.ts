@@ -6,7 +6,8 @@
  *
  * Runs on the main thread: single-threaded WASM times the same as in the worker.
  */
-import { VOCAL_FRAMES, VOCAL_SR, vocalMask } from '@/playback/automix/analysis/models';
+import { setModelBase, VOCAL_FRAMES, VOCAL_SR, vocalMask } from '@/playback/automix/analysis/models';
+import { ensureModels, KARAOKE_MODELS, modelBase } from '@/playback/models';
 import { fetchTrackAudio } from '@/playback/automix/fetchAudio';
 import { HOP, LATENCY, VocalCut } from './dsp';
 
@@ -16,6 +17,8 @@ const STEP = Math.floor((20 * VOCAL_SR) / HOP) * HOP;
 type Mask = { values: Uint8Array; frames: number };
 
 export async function karaokeBench(videoId: string) {
+  if (!(await ensureModels(KARAOKE_MODELS))) throw new Error('the vocal model is not downloaded');
+  setModelBase(modelBase);
   const { bytes } = await fetchTrackAudio(videoId);
   const decoded = await new OfflineAudioContext(2, 1, VOCAL_SR).decodeAudioData(bytes);
   const length = Math.min(decoded.length, 45 * VOCAL_SR);
