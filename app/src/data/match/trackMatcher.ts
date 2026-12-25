@@ -108,6 +108,11 @@ const ALBUM_NOISE_WORDS = new Set([
   'album', 'deluxe', 'edition', 'expanded', 'remaster', 'remastered',
   'version', 'explicit', 'clean', 'bonus', 'anniversary',
 ]);
+const COMPILATION_ALBUM_WORDS = new Set([
+  'hits', 'hit', 'best', 'greatest', 'collection', 'essentials',
+  'anthology', 'classics', 'top', 'trending', 'playlist', 'jukebox',
+  'mashup', 'nonstop', 'vol', 'volume', 'favorites', 'favourites',
+]);
 const TRAILING_NOISE = new Set([
   'song', 'songs', 'video', 'audio', 'lyrics', 'lyric', 'lyrical',
   'visualizer', 'mv', 'remaster', 'remastered',
@@ -252,6 +257,8 @@ export function score(candidate: MatchCandidate, target: MatchTarget): number | 
     creditedArtist ??
     (!target.isVideo && withinSeconds(candidate, target, CREDIT_OVERRIDE_SEC) ? CREDITS_DISAGREE : null);
   if (artist === null) return null;
+  const album = albumScore(target.album ?? null, candidate.album, wanted.core, got.core);
+  if (album === null) return null;
   const explicit = explicitScore(target.isExplicit ?? null, candidate.explicit ?? null);
   if (explicit === null) return null;
   const language =
@@ -260,7 +267,7 @@ export function score(candidate: MatchCandidate, target: MatchTarget): number | 
       : wantedLanguages.size === 0 && gotLanguages.size > 0
         ? -LANGUAGE_UNASKED_PENALTY
         : 0;
-  return BASE + artist + duration + albumScore(target.album ?? null, candidate.album) + explicit + language + contextScore(wanted, got);
+  return BASE + artist + duration + album + explicit + language + contextScore(wanted, got);
 }
 
 export function matches(candidate: MatchCandidate, title: string, artist: string, durationSec: number | null = null): boolean {
@@ -564,10 +571,22 @@ function durationScore(wanted: number | null, got: number | null, allowVideoDrif
   return drift <= DURATION_TIGHT_SEC ? DURATION_TIGHT : DURATION_LOOSE;
 }
 
-function albumScore(wanted: string | null, got: string | null): number {
+function albumScore(wanted: string | null, got: string | null, wantedCore = '', gotCore = ''): number | null {
   const want = albumKey(wanted);
   const have = albumKey(got);
-  return want && have && want === have ? ALBUM_EXACT : 0;
+  if (!want || !have) return 0;
+  if (want === have) return ALBUM_EXACT;
+  const wantedTitleKey = wantedCore.replace(NON_ALNUM, '');
+  const gotTitleKey = gotCore.replace(NON_ALNUM, '');
+  if (have && (have === wantedTitleKey || have === gotTitleKey)) return 0;
+  if (isCompilationAlbum(got)) return 0;
+  return null;
+}
+
+function isCompilationAlbum(album: string | null): boolean {
+  const text = normalize(album ?? '').trim();
+  if (!text) return false;
+  return text.split(WORD_SPLIT).some((w) => COMPILATION_ALBUM_WORDS.has(strip(foldLatin(w))));
 }
 
 function explicitScore(wanted: boolean | null, got: boolean | null): number | null {

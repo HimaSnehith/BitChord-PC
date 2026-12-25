@@ -193,6 +193,18 @@ describe('TrackMatcher Monochrome matching improvements', () => {
     ).not.toBeNull();
   });
 
+  it('rejects distinct dubbed film albums while keeping singles and compilations', () => {
+    const target = {
+      title: 'Dheera Dheera',
+      artist: 'M.M. Keeravani',
+      durationSec: 288,
+      album: 'Magadheera',
+    };
+    expect(score(song('Dheera Dheera', 'M.M. Keeravani', '4:48', 'Dheera'), target)).toBeNull();
+    expect(score(song('Dheera Dheera', 'M.M. Keeravani', '4:48', 'Dheera Dheera'), target)).not.toBeNull();
+    expect(score(song('Dheera Dheera', 'M.M. Keeravani', '4:48', 'Best of M.M. Keeravani'), target)).not.toBeNull();
+  });
+
   it('strips YouTube Topic suffixes and generates secondary artist fallback queries', () => {
     expect(queries({ title: 'Idhe Idhe', artist: 'Hesham Abdul Wahab - Topic' })).toEqual([
       'idhe idhe hesham abdul wahab',

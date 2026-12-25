@@ -3,7 +3,9 @@
 These rules apply across `D:\repos\BitChord-PC` in every session, especially when syncing `upstream/main` (`TeamBitChord/BitChord-PC`).
 
 ## Hard Constraints
-1. **Never commit or push automatically**: Leave edits in the working tree (uncommitted and unpushed) unless the user explicitly asks to commit, so the user can review and commit/push manually.
+1. **Push policy (merges vs new features)**:
+   - **Upstream merges** (`upstream/main`, `upstream/v*`) **may be committed and pushed** once everything is verified clean against the protection checklist below.
+   - **New feature development** must **NOT** be pushed automatically — leave edits uncommitted or unpushed so the user can review and commit/push manually.
 2. **Keep GitHub Actions manual-only**: All files in `.github/workflows/*.yml` MUST stay triggered only by `workflow_dispatch:`. Never allow an upstream merge to re-enable `push`, `pull_request`, or `release` CI triggers.
 3. **Keep upstream version/update prompts disabled**: Keep `UPSTREAM_UPDATES_DISABLED = true` in `desktop/src/updates.ts` so `checkForUpdate()` never polls `TeamBitChord/BitChord-PC` releases or triggers upstream update popups/badges unless the user explicitly asks to configure custom fork updates.
 4. **Preserve Monochrome, Bit-Perfect & Connect customizations during upstream merges**:
